@@ -146,7 +146,7 @@ def test_reflector_parses_optional_reflexes() -> None:
 
 def test_image_token_calibration_and_maybe_block_evict_uses_reported_prompt_tokens() -> None:
     cfg = ContextConfig()
-    assert cfg.evict_target_ratio == 0.25
+    assert cfg.evict_target_ratio == 0.15
     assert cfg.image_token_estimate == 480
 
     fr = _frame(1, width=1920, height=1080)

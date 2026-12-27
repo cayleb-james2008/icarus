@@ -279,7 +279,7 @@ def test_mid_batch_live_audio_alert_on_four_plus_commands(tmp_path) -> None:
 def test_prompts_include_spreadsheet_and_short_wait_guidance() -> None:
     prompt = build_system_prompt("linux", coord_space="pixel")
     assert "press tab" in prompt
-    assert "never `press enter`" in prompt
+    assert "press tab across columns or press enter down a column" in prompt
     assert "hotkey ctrl+a" in prompt
     assert "400–1000 ms" in prompt
     assert "never `wait 4000` or `wait 5000`" in prompt
