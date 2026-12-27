@@ -684,7 +684,7 @@ class SkyDiveRuntime:
             self.reflex_bridge.clear_all()
         try:
             from .capability_binder import bind_goal_capabilities
-            bind_goal_capabilities(goal, self.reflex_bridge, self.working_memory)
+            bind_goal_capabilities(goal, reflex_bridge=self.reflex_bridge, working_memory=self.working_memory)
         except ImportError:
             pass
         self._current_goal = goal

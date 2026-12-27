@@ -678,9 +678,12 @@ class SkydiveAppSession:
                 )
         audio_reflex = getattr(self.runtime, "audio_reflex", None)
         if audio_reflex is not None and hasattr(audio_reflex, "on_audio_watch_fire"):
-            audio_reflex.on_audio_watch_fire = self.dispatch_fast_action
+            audio_reflex.on_audio_watch_fire = lambda _rid, action, _text: self.dispatch_fast_action(action)
         if hasattr(self._desktop_audio, "set_partial_watch_hook"):
-            self._desktop_audio.set_partial_watch_hook(self.dispatch_fast_action)
+            self._desktop_audio.set_partial_watch_hook(
+                base_runtime.asr,
+                lambda _rid, action, _text: self.dispatch_fast_action(action),
+            )
 
     def dispatch_fast_action(self, line: str) -> None:
         """Thread-safe direct Tier 0.5 WS command dispatch (zero VLM round-trip)."""
@@ -1471,6 +1474,20 @@ class SkydiveAppSession:
                 )
                 self._desktop_audio_tasks.add(task)
                 task.add_done_callback(self._desktop_audio_tasks.discard)
+            if (
+                hasattr(self._desktop_audio, "maybe_check_partial_watch")
+                and getattr(self._desktop_audio, "audio_reflex", None) is not None
+                and hasattr(self._desktop_audio.audio_reflex, "has_audio_watches")
+                and self._desktop_audio.audio_reflex.has_audio_watches()
+            ):
+                p_task = asyncio.create_task(
+                    self._desktop_audio.maybe_check_partial_watch(
+                        self.runtime.asr,
+                        lambda _rid, action, _text: self.dispatch_fast_action(action),
+                    )
+                )
+                self._desktop_audio_tasks.add(p_task)
+                p_task.add_done_callback(self._desktop_audio_tasks.discard)
             return
 
     async def handle_json(self, raw_text: str) -> None:
