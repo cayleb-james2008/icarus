@@ -38,6 +38,11 @@ from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
 from .prompts import build_system_prompt
 from .reflector import PostActionReflector
+from .runtime_reflect import (
+    run_cancellable_reflect,
+    should_trigger_slow_reflect,
+    smart_reflect_token_guard,
+)
 
 EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
 _OVERLAY_VERBS = frozenset({"pen", "marker", "label", "caption", "clear"})
@@ -819,7 +824,9 @@ class SkyDiveRuntime:
         """Feed live incremental speech or visual screen changes directly into an active inference loop."""
         updated = False
         if speech and speech.strip():
-            self._live_stream_notes.append(f"Live partial speech: {speech.strip()}")
+            clean_speech = speech.strip()
+            note = clean_speech if clean_speech.startswith("Live ") else f"Live partial speech: {clean_speech}"
+            self._live_stream_notes.append(note)
             self._live_speech_event.set()
             updated = True
         if frame is not None:
@@ -1038,6 +1045,7 @@ class SkyDiveRuntime:
                 attach_extra_frames: list[ScreenFrame] = []
                 had_live_motion = False
                 pin_turn = False
+                skip_fast_router_this_step = False
 
                 def _res_note(fr: ScreenFrame | None) -> str:
                     if fr is None:
@@ -1162,6 +1170,7 @@ class SkyDiveRuntime:
                     # If the screen kept changing in real time while planning, attach up to 3 chronological
                     # post-think frames ending with the freshest live frame!
                     from_reflect = False
+                    skip_fast_router_this_step = True
                     for fresh in self._drain_live_frames(label=f"after_think_{step}"):
                         if not post_think_frames or fresh.seq != post_think_frames[-1].seq:
                             post_think_frames.append(fresh)
@@ -1307,7 +1316,7 @@ class SkyDiveRuntime:
                         raw_chunks.append(instant_clear.raw)
                         cmd_queue.put_nowait(instant_clear)
                     else:
-                        if step == 1 and self.decision_router is not None and not early_partial:
+                        if self.decision_router is not None and not early_partial and not skip_fast_router_this_step:
                             fast_plan = await self.decision_router.try_fast_turn(
                                 goal,
                                 attach_extra_frames[-1] if attach_extra_frames else attach_frame,
@@ -1537,47 +1546,62 @@ class SkyDiveRuntime:
                     })
                     continue
 
-                # Smart reflection policy:
-                #   - A successful overlay-only turn is complete even in always-reflect mode.
-                #   - For ANY task that executed GUI actions (or had errors/loops/empty stop), ALWAYS call
-                #     the Slow Planner/Verifier once the fast loop stops so complex tasks never end prematurely!
                 had_error = any(not r.ok for r in burst_action_results)
-                hit_burst_cap = (burst_steps >= max(1, self.cfg.agent.fast_burst_max_steps)) and not fast_emitted_done
                 empty_stop = not step_results
                 fast_gave_up_noop = (not has_real_action) and (not proactive_watch)
-                needs_reflect = (
-                    self.cfg.agent.reflect_mode.lower() == "always"
-                    or any_gui_executed_in_task
-                    or fast_escalated
-                    or fast_gave_up_noop
-                    or had_error
-                    or repeated_same_action
-                    or hit_burst_cap
-                    or empty_stop
-                )
-
-                # ScreenCaptureKit excludes our HUD, so the reflector cannot verify it visually.
-                if (
+                overlay_only = bool(
                     any_overlay_executed_in_task
                     and not any_gui_executed_in_task
                     and not had_error
                     and not fast_escalated
                     and (fast_emitted_done or (not had_gui_action and had_overlay))
+                )
+                proactive_pure_speech = bool(
+                    proactive_watch
+                    and has_real_action
+                    and not any_gui_executed_in_task
+                    and not had_error
+                    and not fast_escalated
+                )
+                verify_ok: bool | None = None
+                if (
+                    self.decision_router is not None
+                    and self.cfg.agent.reflect_mode.lower() != "always"
+                    and not overlay_only
+                    and not proactive_pure_speech
+                    and not had_error
+                    and not fast_escalated
+                    and not repeated_same_action
+                    and post_frame is not None
                 ):
-                    needs_reflect = False
+                    summary_v = "; ".join(f"{r.command.raw} -> {'OK' if r.ok else r.error}" for r in burst_action_results[-3:])
+                    skip_ref, v_ms, v_note = await self.decision_router.try_fast_verify(goal, summary_v, post_frame)
+                    verify_ok = bool(skip_ref)
+                    if skip_ref:
+                        await self._emit("decision.fast_verify", step=step, elapsed_ms=v_ms, note=v_note)
+
+                needs_reflect, reflect_reason = should_trigger_slow_reflect(
+                    reflect_mode=self.cfg.agent.reflect_mode,
+                    fast_stopped=fast_stopped,
+                    in_reflex_burst=(fast_plan is not None and fast_plan.handled and not fast_emitted_done),
+                    fast_escalated=fast_escalated,
+                    had_error=had_error,
+                    repeated_same_action=repeated_same_action,
+                    cycle_len=cycle_len,
+                    fast_emitted_done=fast_emitted_done,
+                    verify_ok=verify_ok,
+                    empty_stop=empty_stop,
+                    fast_gave_up_noop=fast_gave_up_noop,
+                    any_overlay_only=overlay_only,
+                    proactive_pure_speech=proactive_pure_speech,
+                )
 
                 # Proactive screen-watch pure commentary/alert (`say` without GUI clicks/errors/escalate):
                 # `say "..."` already streamed immediately to the user (0ms added alert latency).
                 # Design 2: when the user has prior active requests in this session, run low-think System 2
                 # state cleanup right after speaking to remove ONLY the fulfilled alert while preserving
                 # every unfinished outer/nested watch task verbatim!
-                if (
-                    proactive_watch
-                    and has_real_action
-                    and not any_gui_executed_in_task
-                    and not had_error
-                    and not fast_escalated
-                ):
+                if proactive_pure_speech:
                     spoken_lines = [
                         str(r.command.args.get("text", "")).strip()
                         for r in step_results
@@ -1602,21 +1626,6 @@ class SkyDiveRuntime:
                             elapsed_ms=round(cleanup.elapsed_ms, 1),
                         )
                     needs_reflect = False
-
-                if (
-                    needs_reflect
-                    and self.decision_router is not None
-                    and self.cfg.agent.reflect_mode.lower() != "always"
-                    and not had_error
-                    and not fast_escalated
-                    and not repeated_same_action
-                    and post_frame is not None
-                ):
-                    summary_v = "; ".join(f"{r.command.raw} -> {'OK' if r.ok else r.error}" for r in burst_action_results[-3:])
-                    skip_ref, v_ms, v_note = await self.decision_router.try_fast_verify(goal, summary_v, post_frame)
-                    if skip_ref:
-                        needs_reflect = False
-                        await self._emit("decision.fast_verify", step=step, elapsed_ms=v_ms, note=v_note)
 
                 if not needs_reflect:
                     all_steps.append({
@@ -1699,20 +1708,24 @@ class SkyDiveRuntime:
 
                 think_recorder = asyncio.create_task(_record_frames_during_think())
                 try:
-                    await self._emit("reflection.started", step=step)
-                    report = await self.reflector.evaluate(
-                        coord_space=self.cfg.agent.coord_space,
-                        goal=goal,
-                        step=step,
-                        action_results=burst_action_results,
-                        memory=self.memory,
-                        post_action_frame=post_frame,
-                        history_path=str(self.history.history_path),
-                        loop_note=loop_note,
-                        frame_warning=post_action_stale_note,
-                        history_bounds=self.history.time_bounds(),
-                        session_index=self.history.session_index(),
-                    )
+                    await self._emit("reflection.started", step=step, reason=reflect_reason)
+                    with smart_reflect_token_guard(getattr(self.llm, "cfg", None), self.cfg.agent.reflect_mode):
+                        report = await run_cancellable_reflect(
+                            self.reflector.evaluate(
+                                coord_space=self.cfg.agent.coord_space,
+                                goal=goal,
+                                step=step,
+                                action_results=burst_action_results,
+                                memory=self.memory,
+                                post_action_frame=post_frame,
+                                history_path=str(self.history.history_path),
+                                loop_note=loop_note,
+                                frame_warning=post_action_stale_note,
+                                history_bounds=self.history.time_bounds(),
+                                session_index=self.history.session_index(),
+                            ),
+                            self._cancel_event,
+                        )
                     burst_action_results = []
                     burst_steps = 0
                     recent_signatures.clear()
@@ -1765,14 +1778,18 @@ class SkyDiveRuntime:
                                 matched_lines=recalled.total_matched_lines,
                                 attached_frames=len(recalled.frames),
                             )
-                            report = await self.reflector.evaluate_with_recall(
-                                goal=goal,
-                                step=step,
-                                memory=self.memory,
-                                recalled=recalled,
-                                history_path=str(self.history.history_path),
-                                recall_index=tool_rounds,
-                            )
+                            with smart_reflect_token_guard(getattr(self.llm, "cfg", None), self.cfg.agent.reflect_mode):
+                                report = await run_cancellable_reflect(
+                                    self.reflector.evaluate_with_recall(
+                                        goal=goal,
+                                        step=step,
+                                        memory=self.memory,
+                                        recalled=recalled,
+                                        history_path=str(self.history.history_path),
+                                        recall_index=tool_rounds,
+                                    ),
+                                    self._cancel_event,
+                                )
                         else:
                             assert bash_cmd is not None
                             await self._emit("bash.started", step=step, command=bash_cmd)
@@ -1798,13 +1815,17 @@ class SkyDiveRuntime:
                                 timed_out=bash_res.timed_out,
                                 elapsed_ms=round(bash_res.elapsed_ms, 1),
                             )
-                            report = await self.reflector.evaluate_with_bash(
-                                goal=goal,
-                                step=step,
-                                memory=self.memory,
-                                bash_result=bash_res,
-                                tool_index=tool_rounds,
-                            )
+                            with smart_reflect_token_guard(getattr(self.llm, "cfg", None), self.cfg.agent.reflect_mode):
+                                report = await run_cancellable_reflect(
+                                    self.reflector.evaluate_with_bash(
+                                        goal=goal,
+                                        step=step,
+                                        memory=self.memory,
+                                        bash_result=bash_res,
+                                        tool_index=tool_rounds,
+                                    ),
+                                    self._cancel_event,
+                                )
                         if report.evicted_before_call:
                             st = self.memory.stats()
                             self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])

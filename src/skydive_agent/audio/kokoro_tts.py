@@ -71,8 +71,8 @@ class KokoroSynthesizer:
             return self._engine
         with self._lock:
             if self._engine is None:
-                from kokoro_onnx import Kokoro
-                self._engine = Kokoro(str(self.model_path), str(self.voices_path))
+                from .stream_tts import build_tuned_kokoro
+                self._engine = build_tuned_kokoro(self.model_path, self.voices_path)
                 self._available_voices = list(self._engine.get_voices())
             return self._engine
 
