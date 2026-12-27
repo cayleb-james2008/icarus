@@ -14,12 +14,30 @@ from typing import Any
 
 import httpx
 
-from .gpu_arbiter import gpu_slot
+from .gpu_arbiter import PRIORITY_HIGH, gpu_slot
+
+SYSTEMONE_ROUTE_CRITERIA: dict[str, str] = {
+    "gui_click": "Single direct click on one visible UI control",
+    "gui_type": "Type text into an input field or editor",
+    "gui_press": "Press a keyboard key or shortcut combination",
+    "gui_drag": "Click-and-drag an item, slider, or handle to a target position",
+    "gui_scroll": "Scroll a window, pane, list, or web page",
+    "overlay_point": "Highlight or point to a UI element without clicking",
+    "reflex_track": "Start or follow continuous visual tracking of a moving target",
+    "reflex_cue": "Arm a visual or audio reflex trigger cue (flash, motion, beat, melody)",
+    "selective_stop": "Stop, cancel, pause, or ignore speech directed at the agent",
+    "cli_task": "File, git, code, log, or shell command task",
+    "visual_qa": "Answer a question about the screen with no click",
+    "multi_step": "Multi-step sequence of several GUI actions",
+    "noop": "No action needed or irrelevant background event",
+}
+
+SYSTEMONE_ROUTES: tuple[str, ...] = tuple(SYSTEMONE_ROUTE_CRITERIA.keys())
 
 
 @dataclass(frozen=True)
 class TriageDecision:
-    route: str  # gui_click | overlay_point | cli_task | visual_qa | multi_step | noop
+    route: str
     route_conf: float
     risk: str  # safe | confirm | block
     risk_conf: float
@@ -101,12 +119,17 @@ class SystemOneDecisionClient:
             self._healthy = False
         return self._healthy
 
-    async def _post(self, payload: dict[str, Any]) -> tuple[dict[str, Any] | None, float]:
+    async def _post(
+        self,
+        payload: dict[str, Any],
+        *,
+        priority: int = PRIORITY_HIGH,
+    ) -> tuple[dict[str, Any] | None, float]:
         if not await self.is_ready():
             return None, 0.0
         t0 = time.perf_counter()
         try:
-            async with gpu_slot():
+            async with gpu_slot(priority=priority):
                 r = await self._http().post(f"{self.base_url}/v1/systemone", json=payload)
             elapsed = (time.perf_counter() - t0) * 1000.0
             self.last_elapsed_ms = elapsed
@@ -128,6 +151,7 @@ class SystemOneDecisionClient:
         active_window: str = "",
         is_proactive: bool = False,
         include_box: bool = True,
+        priority: int = PRIORITY_HIGH,
     ) -> TriageDecision | None:
         """Single forward pass returning route, safety risk, optional proactive filter, and box."""
         state = f"Active window: {active_window or 'Desktop'}. User request: {goal}"
@@ -135,14 +159,7 @@ class SystemOneDecisionClient:
             "route": {
                 "type": "choice",
                 "instructions": "Which execution route should handle this request?",
-                "criteria": {
-                    "gui_click": "Single direct click on one visible UI control",
-                    "overlay_point": "Highlight or point to a UI element without clicking",
-                    "cli_task": "File, git, code, log, or shell command task",
-                    "visual_qa": "Answer a question about the screen with no click",
-                    "multi_step": "Multi-step sequence of several GUI actions",
-                    "noop": "No action needed or irrelevant background event",
-                },
+                "criteria": SYSTEMONE_ROUTE_CRITERIA,
             },
             "risk": {
                 "type": "choice",
@@ -165,11 +182,14 @@ class SystemOneDecisionClient:
                 "instructions": f"Where is the UI element referenced in: {goal}?",
             }
 
-        data, ms = await self._post({
-            "state": state,
-            "images": [self._img_url(frame_jpeg)],
-            "questions": questions,
-        })
+        data, ms = await self._post(
+            {
+                "state": state,
+                "images": [self._img_url(frame_jpeg)],
+                "questions": questions,
+            },
+            priority=priority,
+        )
         if not data:
             return None
         ans = data.get("answers") or {}
@@ -191,13 +211,22 @@ class SystemOneDecisionClient:
             elapsed_ms=round(ms, 1),
         )
 
-    async def locate_box(self, instruction: str, frame_jpeg: bytes) -> BoxDecision | None:
+    async def locate_box(
+        self,
+        instruction: str,
+        frame_jpeg: bytes,
+        *,
+        priority: int = PRIORITY_HIGH,
+    ) -> BoxDecision | None:
         """Single-pass bounding box localization via d1-2B (`type: "box"`)."""
-        data, ms = await self._post({
-            "state": None,
-            "images": [self._img_url(frame_jpeg)],
-            "questions": {"tgt": {"type": "box", "instructions": f"Where is the {instruction}?"}},
-        })
+        data, ms = await self._post(
+            {
+                "state": None,
+                "images": [self._img_url(frame_jpeg)],
+                "questions": {"tgt": {"type": "box", "instructions": f"Where is the {instruction}?"}},
+            },
+            priority=priority,
+        )
         if not data:
             return None
         parsed = _parse_box((data.get("answers") or {}).get("tgt"))
@@ -211,23 +240,28 @@ class SystemOneDecisionClient:
         goal: str,
         action_summary: str,
         post_frame_jpeg: bytes,
+        *,
+        priority: int = PRIORITY_HIGH,
     ) -> VerifyDecision | None:
         """Single-pass visual post-action check (skips slow Qwen4 reflection when confident)."""
         state = f"User goal: {goal}\nAction just executed: {action_summary}"
-        data, ms = await self._post({
-            "state": state,
-            "images": [self._img_url(post_frame_jpeg)],
-            "questions": {
-                "completed": {
-                    "type": "noul",
-                    "instructions": "Looking at the current screenshot, is the user's goal visibly completed?",
-                },
-                "error": {
-                    "type": "noul",
-                    "instructions": "Is there an error dialog, failure state, or unexpected popup visible?",
+        data, ms = await self._post(
+            {
+                "state": state,
+                "images": [self._img_url(post_frame_jpeg)],
+                "questions": {
+                    "completed": {
+                        "type": "noul",
+                        "instructions": "Looking at the current screenshot, is the user's goal visibly completed?",
+                    },
+                    "error": {
+                        "type": "noul",
+                        "instructions": "Is there an error dialog, failure state, or unexpected popup visible?",
+                    },
                 },
             },
-        })
+            priority=priority,
+        )
         if not data:
             return None
         ans = data.get("answers") or {}

@@ -1,7 +1,7 @@
-"""Tier 2 specialist GUI grounding client for GroundGUI-8B (llama-server :18496).
+"""Tier 2 specialist GUI grounding client for GroundGUI-8B or MAI-UI-8B (llama-server :18496).
 
-Uses the verbatim `ScaleCUAToolCallPrompt._GROUNDING_SYSTEM["desktop"]` system prompt
-from PrentisAI/GroundGUI (95.2% ScreenSpot-v2, 63.9% ScreenSpot-Pro, 65.4% OSWorld-G).
+Supports configurable `prompt_schema="auto" | "groundgui" | "mai_ui"` so the Tier 2
+grounder can switch cleanly between GroundGUI-8B and MAI-UI-8B.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from .gpu_arbiter import gpu_slot
+from .gpu_arbiter import PRIORITY_HIGH, PRIORITY_LOW, gpu_slot
 
 GROUNDGUI_DESKTOP_SYSTEM_PROMPT = r"""You are an autonomous GUI agent capable of operating on desktops, mobile devices, and web browsers. Your primary function is to analyze a screen capture, locate the target UI element, and issue the single appropriate action that fulfills the given instruction.
 
@@ -24,7 +24,7 @@ You may call one or more functions to assist with the user query.
 
 You are provided with function signatures within <tools></tools> XML tags:
 <tools>
-{"type": "function", "function": {"name": "computer_use", "description": "Use a mouse and keyboard to interact with a computer, and take screenshots.\n* This is an interface to a desktop GUI. You do not have access to a terminal or applications menu. You must click on desktop icons to start applications.\n* Some applications may take time to start or process actions, so you may need to wait and take successive screenshots to see the results of your actions. E.g. if you click on Firefox and a window doesn't open, try wait and taking another screenshot.\n* The screen's resolution is 1000x1000.\n* Make sure to click any buttons, links, icons, etc with the cursor tip in the center of the element. Don't click boxes on their edges unless asked.", "parameters": {"properties": {"action": {"description": "The action to perform. The available actions are:\n* `mouse_move`: Move the cursor to a specified (x, y) pixel coordinate on the screen.\n* `left_click`: Click the left mouse button at a specified (x, y) pixel coordinate on the screen.\n* `left_click_drag`: Press the left mouse button at the start point with coordinate (x, y), drag to the end point with coordinate2 (x2, y2), and release.\n* `right_click`: Click the right mouse button at a specified (x, y) pixel coordinate on the screen.\n* `middle_click`: Click the middle mouse button at a specified (x, y) pixel coordinate on the screen.\n* `double_click`: Double-click the left mouse button at a specified (x, y) pixel coordinate on the screen.\n* `triple_click`: Triple-click the left mouse button at a specified (x, y) pixel coordinate on the screen.", "enum": ["mouse_move", "left_click", "left_click_drag", "right_click", "middle_click", "double_click", "triple_click"], "type": "string"}, "coordinate": {"description": "(x, y): The x (pixels from the left edge) and y (pixels from the top edge) coordinates to move the mouse to. Required only by `action=mouse_move`, `action=left_click`, `action=left_click_drag`, `action=right_click`, `action=middle_click`, `action=double_click`, and `action=triple_click`.", "type": "array"}, "coordinate2": {"description": "(x, y): The x (pixels from the left edge) and y (pixels from the top edge) coordinates to drag the cursor to. Required only by `action=left_click_drag`.", "type": "array"}}, "required": ["action"], "type": "object"}}}
+{"type": "function", "function": {"name": "computer_use", "description": "Use a mouse and keyboard to interact with a computer, and take screenshots.\n* This is an interface to a desktop GUI. You do not have access to a terminal or applications menu. You must click on desktop icons to start applications.\n* The screen's resolution is 1000x1000.\n* Make sure to click any buttons, links, icons, etc with the cursor tip in the center of the element. Don't click boxes on their edges unless asked.", "parameters": {"properties": {"action": {"description": "The action to perform.", "enum": ["mouse_move", "left_click", "left_click_drag", "right_click", "middle_click", "double_click", "triple_click"], "type": "string"}, "coordinate": {"description": "(x, y): The x (pixels from the left edge) and y (pixels from the top edge) coordinates.", "type": "array"}, "coordinate2": {"description": "(x, y): End coordinate for left_click_drag.", "type": "array"}}, "required": ["action"], "type": "object"}}}
 </tools>
 
 For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
@@ -32,20 +32,23 @@ For each function call, return a json object with function name and arguments wi
 {"name": <function-name>, "arguments": <args-json-object>}
 </tool_call>
 
-## Input Specification
-- A screenshot of the current screen + an instruction describing the action to perform.
-
 ## Output Format
-- Emit exactly one <tool_call></tool_call> block containing a single JSON object with the function name and its arguments.
-- Coordinates are integers in a 1000x1000 space (x measured from the left edge, y from the top edge).
+- Emit exactly one <tool_call></tool_call> block containing a single JSON object.
+- Coordinates are integers in a 1000x1000 space (x from left, y from top)."""
 
-## Note
-- Choose exactly one function whose name and arguments are defined in the tool schema above.
-- Do not output anything other than the <tool_call></tool_call> block."""
+MAI_UI_DESKTOP_SYSTEM_PROMPT = (
+    "You are a GUI grounding agent. Given a screenshot and a user instruction, "
+    "locate the center of the target UI element on a normalized 0-1000 grid.\n"
+    "Output exactly one XML tag:\n"
+    '<tool_call>\n{"name": "mobile_use", "arguments": {"action": "click", "coordinate": [x, y]}}\n</tool_call>'
+)
+
+VALID_PROMPT_SCHEMAS = frozenset({"auto", "groundgui", "mai_ui"})
 
 _TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|$)", re.S)
 _COORD_RE = re.compile(r'"coordinate"\s*:\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]')
 _ACTION_RE = re.compile(r'"action"\s*:\s*"([a-z_]+)"')
+_POINT_RE = re.compile(r"<point>\s*(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)\s*</point>", re.I)
 
 
 @dataclass(frozen=True)
@@ -57,8 +60,18 @@ class GroundResult:
     elapsed_ms: float
 
 
+def resolve_prompt_schema(prompt_schema: str = "auto", model_name: str = "") -> str:
+    """Resolve `auto` prompt schema to `mai_ui` or `groundgui` based on model hint."""
+    schema = (prompt_schema or "auto").strip().lower()
+    if schema not in VALID_PROMPT_SCHEMAS:
+        raise ValueError(f"Unsupported prompt_schema={prompt_schema!r}; expected one of {sorted(VALID_PROMPT_SCHEMAS)}")
+    if schema == "auto":
+        return "mai_ui" if "mai" in (model_name or "").lower() else "groundgui"
+    return schema
+
+
 def parse_groundgui_output(text: str, default_action: str = "left_click") -> tuple[str, int, int] | None:
-    """Parse `<tool_call>` JSON or coordinate regex into `(action, x_0_1000, y_0_1000)`."""
+    """Parse GroundGUI or MAI-UI output into `(action, x_0_1000, y_0_1000)`."""
     raw = (text or "").strip()
     if not raw:
         return None
@@ -81,19 +94,38 @@ def parse_groundgui_output(text: str, default_action: str = "left_click") -> tup
         x, y = float(cm.group(1)), float(cm.group(2))
         if 0 <= x <= 1000 and 0 <= y <= 1000:
             return action, int(round(x)), int(round(y))
+    if pm := _POINT_RE.search(raw):
+        x, y = float(pm.group(1)), float(pm.group(2))
+        if 0 <= x <= 1000 and 0 <= y <= 1000:
+            return action, int(round(x)), int(round(y))
     return None
 
 
 class GroundGUIClient:
-    """Async client for local GroundGUI-8B served by llama-server."""
+    """Async client for local GroundGUI-8B or MAI-UI-8B served by llama-server."""
 
-    def __init__(self, base_url: str = "http://127.0.0.1:18496", timeout_s: float = 15.0) -> None:
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:18496",
+        timeout_s: float = 15.0,
+        *,
+        prompt_schema: str = "auto",
+        model_name: str = "skydive-grounder",
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.prompt_schema = resolve_prompt_schema(prompt_schema, model_name) if prompt_schema != "auto" else "auto"
+        self.model_name = model_name
         self._client: httpx.AsyncClient | None = None
         self._health_ts = 0.0
         self._healthy = False
         self.last_elapsed_ms: float | None = None
+
+    def _effective_schema(self, prompt_schema: str | None = None) -> str:
+        return resolve_prompt_schema(prompt_schema or self.prompt_schema, self.model_name)
+
+    def _system_prompt(self, schema: str) -> str:
+        return MAI_UI_DESKTOP_SYSTEM_PROMPT if schema == "mai_ui" else GROUNDGUI_DESKTOP_SYSTEM_PROMPT
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -113,14 +145,15 @@ class GroundGUIClient:
         return self._healthy
 
     async def warmup(self) -> float | None:
-        """Prefill the immutable GroundGUI system prompt into slot 0 KV cache."""
+        """Prefill the immutable grounding system prompt into slot 0 KV cache (LOW priority)."""
         if not await self.is_ready(max_age_s=0.0):
             return None
+        schema = self._effective_schema()
         t0 = time.perf_counter()
         payload = {
-            "model": "skydive-grounder",
+            "model": self.model_name,
             "messages": [
-                {"role": "system", "content": GROUNDGUI_DESKTOP_SYSTEM_PROMPT},
+                {"role": "system", "content": self._system_prompt(schema)},
                 {"role": "user", "content": "Ready."},
             ],
             "max_tokens": 1,
@@ -129,7 +162,7 @@ class GroundGUIClient:
             "id_slot": 0,
         }
         try:
-            async with gpu_slot():
+            async with gpu_slot(priority=PRIORITY_LOW):
                 await self._http().post(f"{self.base_url}/v1/chat/completions", json=payload)
             return round((time.perf_counter() - t0) * 1000.0, 1)
         except Exception:
@@ -142,12 +175,17 @@ class GroundGUIClient:
         *,
         action: str = "left_click",
         use_prefill: bool = False,
+        prompt_schema: str | None = None,
+        priority: int = PRIORITY_HIGH,
     ) -> GroundResult | None:
         if not await self.is_ready():
             return None
+        schema = self._effective_schema(prompt_schema)
+        tool_name = "mobile_use" if schema == "mai_ui" else "computer_use"
+        eff_action = "click" if (schema == "mai_ui" and action == "left_click") else action
         b64 = base64.b64encode(frame_jpeg).decode("ascii")
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": GROUNDGUI_DESKTOP_SYSTEM_PROMPT},
+            {"role": "system", "content": self._system_prompt(schema)},
             {
                 "role": "user",
                 "content": [
@@ -159,10 +197,10 @@ class GroundGUIClient:
         if use_prefill:
             messages.append({
                 "role": "assistant",
-                "content": f'<tool_call>\n{{"name": "computer_use", "arguments": {{"action": "{action}", "coordinate": [',
+                "content": f'<tool_call>\n{{"name": "{tool_name}", "arguments": {{"action": "{eff_action}", "coordinate": [',
             })
         payload: dict[str, Any] = {
-            "model": "skydive-grounder",
+            "model": self.model_name,
             "messages": messages,
             "max_tokens": 14 if use_prefill else 40,
             "temperature": 0.0,
@@ -173,7 +211,7 @@ class GroundGUIClient:
         }
         t0 = time.perf_counter()
         try:
-            async with gpu_slot():
+            async with gpu_slot(priority=priority):
                 resp = await self._http().post(f"{self.base_url}/v1/chat/completions", json=payload)
             if resp.status_code != 200:
                 return None
@@ -183,7 +221,7 @@ class GroundGUIClient:
         elapsed = (time.perf_counter() - t0) * 1000.0
         self.last_elapsed_ms = elapsed
         full = (
-            f'<tool_call>{{"name": "computer_use", "arguments": {{"action": "{action}", "coordinate": [{content}]}}}}</tool_call>'
+            f'<tool_call>{{"name": "{tool_name}", "arguments": {{"action": "{eff_action}", "coordinate": [{content}]}}}}</tool_call>'
             if use_prefill
             else content
         )
