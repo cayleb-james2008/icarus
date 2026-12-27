@@ -89,6 +89,7 @@ class FrameIngestionBuffer:
         tracker: Any | None = None,
         triggers: Any | None = None,
         runtime: Any | None = None,
+        reflex_bridge: Any | None = None,
     ) -> ScreenFrame | None:
         """Decode dimensions, push frame into `FrameRingBuffer`, and tick armed reflexes."""
         dims = fast_jpeg_dimensions(payload)
@@ -108,7 +109,9 @@ class FrameIngestionBuffer:
             self.last_frame_at = ts
 
         if runtime is not None and (tracker is not None or triggers is not None):
-            self._tick_armed_reflexes(payload, frame, ts, tracker=tracker, triggers=triggers, runtime=runtime)
+            self._tick_armed_reflexes(
+                payload, frame, ts, tracker=tracker, triggers=triggers, runtime=runtime, reflex_bridge=reflex_bridge,
+            )
         return frame
 
     def _tick_armed_reflexes(
@@ -120,6 +123,7 @@ class FrameIngestionBuffer:
         tracker: Any | None,
         triggers: Any | None,
         runtime: Any,
+        reflex_bridge: Any | None = None,
     ) -> None:
         """Run VisualTracker/VisualTriggerEngine ONLY when targets or cues are armed."""
         has_tracks = bool(getattr(tracker, "_tracks", None)) if tracker is not None else False
@@ -137,6 +141,8 @@ class FrameIngestionBuffer:
         if has_tracks and tracker is not None:
             try:
                 tracked = tracker.update(bgr, t_mono=ts)
+                if tracked and reflex_bridge is not None and hasattr(reflex_bridge, "on_tracked_update"):
+                    reflex_bridge.on_tracked_update(tracked)
                 if tracked and (ts - self._last_track_note_t) >= 0.35:
                     self._last_track_note_t = ts
                     coords = ", ".join(

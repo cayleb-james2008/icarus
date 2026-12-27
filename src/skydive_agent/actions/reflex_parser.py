@@ -14,6 +14,8 @@ REFLEX_VERBS: frozenset[str] = frozenset(
     {
         "track_start",
         "track_follow",
+        "hold_track",
+        "track_stop",
         "watch_cue",
         "draw_path",
         "audio_match",
@@ -22,7 +24,10 @@ REFLEX_VERBS: frozenset[str] = frozenset(
     }
 )
 
-_DEICTIC_RE = re.compile(r"\b(?:that|this|here|now|there|these|those)\b", re.IGNORECASE)
+_DEICTIC_RE = re.compile(
+    r"\b(?:that|this|previous|last|here|now|one|there|these|those)\b",
+    re.IGNORECASE,
+)
 
 
 def contains_deictic_cue(text: str) -> bool:

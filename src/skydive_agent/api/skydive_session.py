@@ -665,7 +665,48 @@ class SkydiveAppSession:
             decision_router=getattr(base_runtime, "decision_router", None),
         )
         self.runtime.on_event(self._on_runtime_event)
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._desktop_audio.audio_reflex = getattr(self.runtime, "audio_reflex", None)
+        rb = getattr(self.runtime, "reflex_bridge", None)
+        if rb is not None and hasattr(rb, "set_fast_action_cb"):
+            rb.set_fast_action_cb(self.dispatch_fast_action)
+
+    def dispatch_fast_action(self, line: str) -> None:
+        """Thread-safe direct Tier 0.5 WS command dispatch (zero VLM round-trip)."""
+        clean = (line or "").strip()
+        if not clean:
+            return
+        cmd_id = self.next_cmd_id()
+        item: dict[str, Any] = {
+            "cmd_id": cmd_id,
+            "line": clean,
+            "seq": self.latest_app_seq,
+            "frame_seq": self.latest_app_seq,
+            "mode": self.mode,
+            "reflex": True,
+        }
+        loop = self._loop
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+        if loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            loop.create_task(self._send_fast_cmd(item))
+        else:
+            loop.call_soon_threadsafe(lambda: loop.create_task(self._send_fast_cmd(item)))
+
+    async def _send_fast_cmd(self, item: dict[str, Any]) -> None:
+        try:
+            await self.emit("computer.commands", cmds=[item], frame_seq=item.get("frame_seq"))
+        except Exception as exc:
+            print(f"[REFLEX WS ERROR] {item.get('line')!r}: {exc}", flush=True)
 
     def _now(self) -> float:
         return round(time.monotonic() - self._t0, 6)
@@ -1336,6 +1377,7 @@ class SkydiveAppSession:
                 tracker=getattr(self.runtime, "visual_tracker", None),
                 triggers=getattr(self.runtime, "visual_triggers", None),
                 runtime=self.runtime,
+                reflex_bridge=getattr(self.runtime, "reflex_bridge", None),
             )
             if frame is None:
                 return
@@ -1403,10 +1445,12 @@ class SkydiveAppSession:
             if len(payload) % 2:
                 return
             for pcm16k, onset_s in self._desktop_audio.feed_pcm_24k(payload, ts=ts):
+                onset_mono = getattr(self._desktop_audio, "_last_flushed_onset_mono", None)
                 task = asyncio.create_task(
                     self._desktop_audio.decode_and_push(
                         pcm16k,
                         onset_s=onset_s,
+                        onset_mono=onset_mono,
                         asr=self.runtime.asr,
                         runtime=self.runtime,
                         frame=self.latest_app_frame,
@@ -1880,6 +1924,7 @@ class SkydiveAppSession:
             await self.set_label("Listening" if self.live_on else "Idle")
 
     async def run(self) -> None:
+        self._loop = asyncio.get_running_loop()
         await self.ws.accept()
         if not self.base_runtime.cfg.agent.dry_run and (
             sys.platform in ("darwin", "win32") or sys.platform.startswith("linux") or self._resolved_target() == "android"
