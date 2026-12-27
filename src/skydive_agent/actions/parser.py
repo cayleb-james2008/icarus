@@ -8,6 +8,7 @@ import shlex
 import sys
 
 from ..types import ActionCommand
+from .reflex_parser import parse_reflex_command_line
 
 _STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "done", "escalate", "plan"}
 _PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)")
@@ -232,6 +233,9 @@ def parse_action_line(raw_line: str) -> ActionCommand | None:
                 return ActionCommand(verb=verb, args={k: v for k, v in obj.items() if k != "verb"}, raw=line)
         except json.JSONDecodeError:
             pass
+
+    if (reflex_cmd := parse_reflex_command_line(line)) is not None:
+        return reflex_cmd
 
     # Handle string-argument verbs BEFORE shlex.split so contractions (It's) or unclosed quotes never drop replies!
     parts = line.split(None, 1)

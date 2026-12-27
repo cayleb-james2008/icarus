@@ -1,4 +1,4 @@
-"""Fast `FrameRingBuffer` ingestion for `kind=1` frames and WS disconnect task cancellation."""
+"""Fast `FrameRingBuffer` ingestion for `kind=1` frames, conditional reflex ticks, and WS cancel."""
 from __future__ import annotations
 
 import asyncio
@@ -42,6 +42,26 @@ def fast_jpeg_dimensions(payload: bytes) -> tuple[int, int] | None:
     return None
 
 
+def _decode_bgr(payload: bytes) -> np.ndarray | None:
+    """Decode JPEG bytes to BGR ndarray for armed visual tracker / trigger evaluation."""
+    if not payload:
+        return None
+    if cv2 is not None:
+        try:
+            arr = np.frombuffer(payload, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if img is not None:
+                return img
+        except Exception:
+            pass
+    try:
+        with Image.open(BytesIO(payload)) as im:
+            rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
+            return rgb[:, :, ::-1].copy()
+    except Exception:
+        return None
+
+
 class FrameIngestionBuffer:
     """Monotonic ring buffer plus bounded seq lookup map for incoming `kind=1` frames."""
 
@@ -55,6 +75,7 @@ class FrameIngestionBuffer:
         self.latest_frame: ScreenFrame | None = None
         self.latest_seq: int = 0
         self.last_frame_at: float = 0.0
+        self._last_track_note_t: float = 0.0
 
     def __len__(self) -> int:
         return len(self.ring)
@@ -65,8 +86,11 @@ class FrameIngestionBuffer:
         *,
         seq: int,
         t_mono: float | None = None,
+        tracker: Any | None = None,
+        triggers: Any | None = None,
+        runtime: Any | None = None,
     ) -> ScreenFrame | None:
-        """Decode dimensions, push frame into `FrameRingBuffer`, and update latest pointers."""
+        """Decode dimensions, push frame into `FrameRingBuffer`, and tick armed reflexes."""
         dims = fast_jpeg_dimensions(payload)
         if dims is None:
             return None
@@ -82,7 +106,60 @@ class FrameIngestionBuffer:
             self.latest_seq = seq
             self.latest_frame = frame
             self.last_frame_at = ts
+
+        if runtime is not None and (tracker is not None or triggers is not None):
+            self._tick_armed_reflexes(payload, frame, ts, tracker=tracker, triggers=triggers, runtime=runtime)
         return frame
+
+    def _tick_armed_reflexes(
+        self,
+        payload: bytes,
+        frame: ScreenFrame,
+        ts: float,
+        *,
+        tracker: Any | None,
+        triggers: Any | None,
+        runtime: Any,
+    ) -> None:
+        """Run VisualTracker/VisualTriggerEngine ONLY when targets or cues are armed."""
+        has_tracks = bool(getattr(tracker, "_tracks", None)) if tracker is not None else False
+        rules = getattr(triggers, "_rules", None) if triggers is not None else None
+        done = getattr(triggers, "_done", set()) if triggers is not None else set()
+        has_cues = bool(rules and any(rid not in done for rid in rules))
+        if not has_tracks and not has_cues:
+            return
+
+        bgr = _decode_bgr(payload)
+        if bgr is None:
+            return
+
+        tracked = []
+        if has_tracks and tracker is not None:
+            try:
+                tracked = tracker.update(bgr, t_mono=ts)
+                if tracked and (ts - self._last_track_note_t) >= 0.35:
+                    self._last_track_note_t = ts
+                    coords = ", ".join(
+                        f"{o.target_id}=({o.x:.0f},{o.y:.0f}{',occ' if o.occluded else ''})"
+                        for o in tracked[:4]
+                    )
+                    runtime.push_live_stream_update(
+                        speech=f"Live visual track [seq={frame.seq}]: {coords}",
+                        frame=frame,
+                    )
+            except Exception as exc:
+                print(f"[VISUAL_TRACK ERROR] {exc}", flush=True)
+
+        if has_cues and triggers is not None:
+            try:
+                events = triggers.evaluate(bgr, t_mono=ts, tracked=tracked or None)
+                for ev in events:
+                    runtime.push_live_stream_update(
+                        speech=f"Live visual cue fired ({ev.rule_id}:{ev.kind}, score={ev.score:.2f})",
+                        frame=frame,
+                    )
+            except Exception as exc:
+                print(f"[VISUAL_TRIGGER ERROR] {exc}", flush=True)
 
     def recent_window(self, t0: float, t1: float, *, max_frames: int = 8) -> list[ScreenFrame]:
         """Return up to `max_frames` frames from `[t0, t1]`."""
@@ -94,6 +171,7 @@ class FrameIngestionBuffer:
         self.latest_frame = None
         self.latest_seq = 0
         self.last_frame_at = 0.0
+        self._last_track_note_t = 0.0
 
 
 async def cancel_session_tasks(session: Any, *, reason: str = "client_disconnected") -> None:

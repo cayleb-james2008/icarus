@@ -45,6 +45,7 @@ def should_trigger_slow_reflect(
     had_error: bool = False,
     repeated_same_action: bool = False,
     cycle_len: int = 0,
+    visual_diff_ratio: float | None = None,
     symbolic_constraint_update: bool = False,
     fast_emitted_done: bool = False,
     verify_ok: bool | None = None,
@@ -58,6 +59,10 @@ def should_trigger_slow_reflect(
         return False, "proactive_pure_speech"
     if any_overlay_only and not had_error and not fast_escalated:
         return False, "overlay_only"
+
+    if visual_diff_ratio is not None and visual_diff_ratio >= 0.012:
+        repeated_same_action = False
+        cycle_len = 0
 
     hard_trigger = (
         fast_escalated

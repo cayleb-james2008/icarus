@@ -255,7 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     tasks = parse_tasks_arg(args.tasks)
-    max_s = args.max_seconds if args.max_seconds > 0 else (30.0 if args.quick else 120.0)
+    max_s = args.max_seconds if args.max_seconds > 0 else (30.0 if args.quick else 300.0)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_path = Path(args.out) if args.out else RESULTS_DIR / f"arena_{run_id}.json"
 

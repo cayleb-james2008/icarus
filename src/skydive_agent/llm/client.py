@@ -515,7 +515,20 @@ class UnifiedDualModeLLM:
         return (time.perf_counter() - t0) * 1000.0
 
     async def detect_max_model_len(self) -> int | None:
-        """Query OpenAI-compatible `/v1/models` to read deployed server `max_model_len` (best-effort)."""
+        """Query llama-server `/props` and OpenAI-compatible `/v1/models` for context length."""
+        try:
+            props_url = f"{self._base_root()}/props"
+            presp = await self._client.get(props_url, headers=self._headers(), timeout=2.5)
+            if presp.status_code < 400:
+                pdata = presp.json()
+                if isinstance(pdata, dict):
+                    dgs = pdata.get("default_generation_settings")
+                    if isinstance(dgs, dict) and isinstance(dgs.get("n_ctx"), int) and dgs["n_ctx"] > 0:
+                        return int(dgs["n_ctx"])
+                    if isinstance(pdata.get("n_ctx"), int) and pdata["n_ctx"] > 0:
+                        return int(pdata["n_ctx"])
+        except Exception:
+            pass
         try:
             url = f"{self.cfg.base_url.rstrip('/')}/models"
             resp = await self._client.get(url, headers=self._headers(), timeout=3.0)

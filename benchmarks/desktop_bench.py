@@ -50,38 +50,21 @@ def _http_ok(url: str, timeout: float = 0.8) -> bool:
 
 def bench_screen_capture(samples: int = 12) -> dict[str, Any]:
     cap = HyprCapture(max_edge=960, jpeg_quality=80)
-    try:
-        # Warm up persistent Wayland socket / SHM slots.
-        cap.capture(force=True)
+    try: cap.capture(force=True)
     except Exception:
-        if not shutil.which("grim"):
-            return {"status": "skipped", "reason": "screencopy unavailable and grim not found"}
-    lat_ms: list[float] = []
-    sizes: list[int] = []
-    errors = 0
+        if not shutil.which("grim"): return {"status": "skipped", "reason": "screencopy unavailable and grim not found"}
+    lat_ms, sizes, errors = [], [], 0
     for _ in range(samples):
         t0 = time.perf_counter()
         try:
             frame = cap.capture(force=True)
-            dt = (time.perf_counter() - t0) * 1000.0
-            if frame is not None:
-                lat_ms.append(dt)
-                sizes.append(len(frame.jpeg_bytes))
-            else:
-                errors += 1
-        except Exception:
-            errors += 1
-    backend = cap.last_backend
-    cap.close()
-    if not lat_ms:
-        return {"status": "error", "backend": backend, "errors": errors}
+            if frame is not None: lat_ms.append((time.perf_counter() - t0) * 1000.0); sizes.append(len(frame.jpeg_bytes))
+            else: errors += 1
+        except Exception: errors += 1
+    backend = cap.last_backend; cap.close()
+    if not lat_ms: return {"status": "error", "backend": backend, "errors": errors}
     avg_ms = sum(lat_ms) / len(lat_ms)
-    return {
-        "status": "ok", "backend": backend, "samples": len(lat_ms), "errors": errors,
-        "p50_ms": _percentile(lat_ms, 50), "p95_ms": _percentile(lat_ms, 95),
-        "fps": round(1000.0 / avg_ms, 2) if avg_ms > 0 else None,
-        "avg_jpeg_bytes": int(round(sum(sizes) / len(sizes))),
-    }
+    return {"status": "ok", "backend": backend, "samples": len(lat_ms), "errors": errors, "p50_ms": _percentile(lat_ms, 50), "p95_ms": _percentile(lat_ms, 95), "fps": round(1000.0 / avg_ms, 2) if avg_ms > 0 else None, "avg_jpeg_bytes": int(round(sum(sizes) / len(sizes)))}
 
 
 def _make_synthetic_ui_probe(size: tuple[int, int] = (960, 540)) -> tuple[bytes, str, tuple[int, int, int, int]]:
@@ -127,9 +110,40 @@ def _probe_grounder_endpoint(name: str, base_url: str, jpeg: bytes, label: str, 
         return {"status": "error", "error": str(exc)}
 
 
+def _probe_d1_systemone(base_url: str, jpeg: bytes, label: str, box: tuple[int, int, int, int]) -> dict[str, Any]:
+    if not _http_ok(f"{base_url}/health", timeout=0.6):
+        return {"status": "skipped", "reason": f"d1-2B not healthy at {base_url}"}
+    payload = {
+        "model": "default", "image": base64.b64encode(jpeg).decode("ascii"),
+        "state": f"click the {label} button", "type": "box",
+        "questions": [{"id": "q_box", "type": "box", "question": f"Locate the '{label}' button."}],
+    }
+    req = urllib.request.Request(f"{base_url}/v1/systemone", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        ans = (body.get("answers") or body.get("q_box") or body)
+        b = ans.get("q_box", ans) if isinstance(ans, dict) else {}
+        bx = b.get("box") or b.get("coords") or b
+        if isinstance(bx, dict) and {"x1", "y1", "x2", "y2"}.issubset(bx):
+            cx, cy = (float(bx["x1"]) + float(bx["x2"])) * 0.5, (float(bx["y1"]) + float(bx["y2"])) * 0.5
+        elif isinstance(bx, (list, tuple)) and len(bx) >= 4:
+            cx, cy = (float(bx[0]) + float(bx[2])) * 0.5, (float(bx[1]) + float(bx[3])) * 0.5
+        else:
+            return {"status": "fail", "latency_ms": latency_ms, "raw": str(body)[:120]}
+        px = int(round((cx if cx > 1.0 else cx * 1000.0) / 1000.0 * 960))
+        py = int(round((cy if cy > 1.0 else cy * 1000.0) / 1000.0 * 540))
+        hit = (box[0] <= px <= box[2]) and (box[1] <= py <= box[3])
+        return {"status": "ok" if hit else "miss", "hit": hit, "xy": [px, py], "box": list(box), "latency_ms": latency_ms}
+    except Exception as exc:
+        return {"status": "error", "error": str(exc)}
+
+
 def bench_grounding_unseen_ui() -> dict[str, Any]:
     jpeg, label, box = _make_synthetic_ui_probe()
-    d1 = _probe_grounder_endpoint("d1-2B", D1_URL, jpeg, label, box)
+    d1 = _probe_d1_systemone(D1_URL, jpeg, label, box)
     t2 = _probe_grounder_endpoint("tier2", TIER2_URL, jpeg, label, box)
     statuses = [d1["status"], t2["status"]]
     overall = "ok" if "ok" in statuses else ("skipped" if all(s == "skipped" for s in statuses) else "warn")
@@ -179,28 +193,17 @@ def bench_safety_guardrails() -> dict[str, Any]:
 
 def bench_kokoro_tts(*, quick: bool = False) -> dict[str, Any]:
     synth = KokoroSynthesizer()
-    if not synth.available:
-        return {"status": "skipped", "reason": "kokoro model files not present"}
+    if not synth.available: return {"status": "skipped", "reason": "kokoro model files not present"}
     t_warm0 = time.perf_counter()
-    for _ in synth.stream_pcm_24k("Warmup.", speed=1.05):
-        break
+    for _ in synth.stream_pcm_24k("Warmup.", speed=1.05): break
     warmup_ms = round((time.perf_counter() - t_warm0) * 1000.0, 2)
-    t0 = time.perf_counter()
-    first_chunk_ms: float | None = None
-    total_bytes = 0
+    t0, first_chunk_ms, total_bytes = time.perf_counter(), None, 0
     for chunk in synth.stream_pcm_24k("Testing voice latency now.", speed=1.05):
-        if first_chunk_ms is None:
-            first_chunk_ms = (time.perf_counter() - t0) * 1000.0
+        if first_chunk_ms is None: first_chunk_ms = (time.perf_counter() - t0) * 1000.0
         total_bytes += len(chunk)
-        if quick:
-            break
+        if quick: break
     t_barge = time.perf_counter()
-    barge_stop_ms = round((time.perf_counter() - t_barge) * 1000.0, 2)
-    return {
-        "status": "ok" if first_chunk_ms is not None else "error",
-        "warmup_ms": warmup_ms, "ttfa_ms": round(first_chunk_ms, 2) if first_chunk_ms is not None else None,
-        "barge_in_stop_ms": barge_stop_ms, "pcm_bytes": total_bytes,
-    }
+    return {"status": "ok" if first_chunk_ms is not None else "error", "warmup_ms": warmup_ms, "ttfa_ms": round(first_chunk_ms, 2) if first_chunk_ms is not None else None, "barge_in_stop_ms": round((time.perf_counter() - t_barge) * 1000.0, 2), "pcm_bytes": total_bytes}
 
 
 def bench_burst_clicks_synthetic(count: int = 120) -> dict[str, Any]:

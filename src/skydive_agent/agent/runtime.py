@@ -30,14 +30,21 @@ from ..actions.executor import (
 )
 from ..actions.parser import LineActionParser, match_instant_clear, match_instant_partial_prep, parse_action_line
 from ..audio.asr import FastASR, make_asr
+from ..audio.non_speech import CEDAudioTagger, NonSpeechAnalyzer
 from ..audio.vad import StreamingVAD, make_vad
 from ..config import AppConfig
 from ..context.history_store import HistoryStore, frame_retention_from_config, parse_recall_directive
 from ..context.memory import SharedKVCacheMemory32K
+from ..context.working_memory import WorkingMemory
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
+from ..perception.audio_reflex import AudioReflexEngine
+from ..perception.object_tracker import VisualTracker
+from ..perception.path_planner import VisualPathPlanner
+from ..perception.visual_trigger import VisualTriggerEngine
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
 from .prompts import build_system_prompt
 from .reflector import PostActionReflector
+from .reflex_bridge import ReflexBridge, SUPPORTED_REFLEX_COMMANDS
 from .runtime_reflect import (
     run_cancellable_reflect,
     should_trigger_slow_reflect,
@@ -50,8 +57,8 @@ _EARLY_PARTIAL_SAFE_VERBS = _OVERLAY_VERBS | frozenset({
     "say", "open_app", "open_url", "move", "click", "double_click", "scroll", "wait", "noop",
 })
 _FAST_OUTPUT = (
-    "Emit exactly one GUI command, or stream the full sequence of screen overlay lines followed by done, "
-    'or reply with `say "..."` + `done` (never output `noop` to a direct user request). No thinking or prose.'
+    "Emit one command or a compact deterministic batch (e.g. type + press Enter), or a Tier 0.5 reflex/click_label line, "
+    "or screen overlay lines followed by done, or `say \"...\"` + `done` (never output `noop` to a direct request). No thinking or prose."
 )
 
 
@@ -92,6 +99,21 @@ class SkyDiveRuntime:
         self.executor: ActionExecutor = executor or self._build_default_executor()
         self.vad: StreamingVAD = make_vad(self.cfg.vad)
         self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target(), coord_space=self.cfg.agent.coord_space), self.cfg.context)
+        self.working_memory = WorkingMemory()
+        self.visual_tracker = VisualTracker()
+        self.visual_triggers = VisualTriggerEngine()
+        self.path_planner = VisualPathPlanner()
+        self.non_speech = NonSpeechAnalyzer(
+            sample_rate=self.cfg.vad.sample_rate, use_swift_f0=True, tagger=CEDAudioTagger(top_k=3)
+        )
+        self.audio_reflex = AudioReflexEngine(analyzer=self.non_speech)
+        self.reflex_bridge = ReflexBridge(
+            tracker=self.visual_tracker,
+            triggers=self.visual_triggers,
+            planner=self.path_planner,
+            audio_reflex=self.audio_reflex,
+            working_memory=self.working_memory,
+        )
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
@@ -1133,7 +1155,7 @@ class SkyDiveRuntime:
                     motion_note = ""
                     if len(live_frames) >= 2:
                         had_live_motion = True
-                        attach_frame, attach_extra_frames = self._sample_motion_frames(live_frames, max_frames=5)
+                        attach_frame, attach_extra_frames = self._sample_motion_frames(live_frames, max_frames=3)
                         shown_frames = ([attach_frame] if attach_frame else []) + attach_extra_frames
                         seq_desc = " -> ".join(f"seq={f.seq}@{f.ts_str}" for f in shown_frames)
                         motion_note = (
@@ -1177,7 +1199,7 @@ class SkyDiveRuntime:
                     think_update_note = ""
                     if post_think_frames:
                         had_live_motion = len(post_think_frames) >= 2
-                        attach_frame, attach_extra_frames = self._sample_motion_frames(post_think_frames, max_frames=5)
+                        attach_frame, attach_extra_frames = self._sample_motion_frames(post_think_frames, max_frames=3)
                         seq_span = (
                             f"seq={post_think_frames[0].seq}..{post_think_frames[-1].seq}"
                             if len(post_think_frames) > 1
@@ -1212,6 +1234,10 @@ class SkyDiveRuntime:
                         + _FAST_OUTPUT
                     )
                     recalled_history = ""
+
+                wm_digest = self.working_memory.render_digest(max_chars=900)
+                if wm_digest and not (step == 1 and instant_clear):
+                    fast_user_text = f"{fast_user_text}\nWorking memory:\n{wm_digest}\n"
 
                 latest_attached = attach_extra_frames[-1] if attach_extra_frames else attach_frame
                 if latest_attached is not None:
@@ -1302,6 +1328,41 @@ class SkyDiveRuntime:
                                 ok=True,
                                 elapsed_ms=(time.perf_counter() - t_w0) * 1000.0,
                             )
+                        elif cmd.verb in SUPPORTED_REFLEX_COMMANDS:
+                            t_r0 = time.perf_counter()
+                            rb = self.reflex_bridge.dispatch_line(cmd.raw)
+                            res = ActionResult(
+                                command=cmd,
+                                ok=rb.ok,
+                                error=None if rb.ok else rb.summary,
+                                elapsed_ms=(time.perf_counter() - t_r0) * 1000.0,
+                            )
+                            step_results.append(res)
+                            await self._emit("action.result", step=step, **res.to_dict())
+                            self.push_live_stream_update(speech=f"Live reflex: {rb.summary}")
+                            for follow_line in rb.emitted_actions:
+                                follow_cmd = parse_action_line(follow_line)
+                                if follow_cmd is not None:
+                                    f_res = await self.executor.execute(follow_cmd, self._latest_frame)
+                                    step_results.append(f_res)
+                                    await self._emit("action.result", step=step, **f_res.to_dict())
+                            continue
+                        elif cmd.verb == "click_label":
+                            lbl = str(cmd.args.get("label", "")).strip()
+                            target_frame = self._latest_frame
+                            if self.decision_router is not None and target_frame is not None and lbl:
+                                routed = await self.decision_router.try_fast_turn(
+                                    lbl, target_frame, coord_space=self.cfg.agent.coord_space
+                                )
+                                if routed.handled and routed.command_lines:
+                                    for rline in routed.command_lines:
+                                        rcmd = parse_action_line(rline)
+                                        if rcmd is not None:
+                                            r_res = await self.executor.execute(rcmd, target_frame)
+                                            step_results.append(r_res)
+                                            await self._emit("action.result", step=step, **r_res.to_dict())
+                                    continue
+                            res = ActionResult(command=cmd, ok=False, error="click_label_ungrounded", elapsed_ms=0.0)
                         else:
                             res = await self.executor.execute(cmd, self._latest_frame)
                         step_results.append(res)
@@ -1514,7 +1575,19 @@ class SkyDiveRuntime:
                         if len(recent_signatures) > 8:
                             recent_signatures = recent_signatures[-8:]
                     cycle_len = _detect_cycle(recent_signatures) if had_gui_action else 0
-                    repeated_same_action = cycle_len > 0
+                    if cycle_len > 0:
+                        prev_ref = attach_extra_frames[-1] if attach_extra_frames else attach_frame
+                        if prev_ref is not None and post_frame is not None:
+                            diff_ratio = await asyncio.to_thread(
+                                self._visual_diff_ratio, prev_ref.jpeg_bytes, post_frame.jpeg_bytes
+                            )
+                            repeated_same_action = diff_ratio < 0.012
+                            if not repeated_same_action:
+                                cycle_len = 0
+                        else:
+                            repeated_same_action = True
+                    else:
+                        repeated_same_action = False
 
                 fast_emitted_done = any(r.command.verb == "done" for r in step_results)
                 fast_stopped = (
@@ -1662,6 +1735,9 @@ class SkyDiveRuntime:
                     )
                 else:
                     loop_note = ""
+                wm_reflect = self.working_memory.render_digest(max_chars=900)
+                if wm_reflect:
+                    loop_note = f"{loop_note}\nWorking memory:\n{wm_reflect}".strip()
 
                 if post_frame is None and self._live_stream_frames:
                     drained_pre_reflect = self._drain_live_frames(label=f"pre_reflect_{step}")

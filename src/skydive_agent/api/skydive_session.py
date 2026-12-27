@@ -203,6 +203,26 @@ def translate_command_to_skydive(
         x1, y1 = _px(args["x1"], args["y1"])
         x2, y2 = _px(args["x2"], args["y2"])
         return f"drag {x1} {y1} {x2} {y2}", {"x": x1, "y": y1, "display": display_id}
+    if verb in ("mouse_down", "mouse_up"):
+        px, py = _px(args["x"], args["y"])
+        return f"{verb} {px} {py}", {"x": px, "y": py, "display": display_id}
+    if verb == "stroke":
+        raw_pts = args.get("points") or []
+        px_pts = [_px(pt[0], pt[1]) for pt in raw_pts if len(pt) >= 2]
+        if len(px_pts) < 2:
+            return None, None
+        coords = " ".join(f"{x} {y}" for x, y in px_pts)
+        return f"stroke {coords}", {"x": px_pts[0][0], "y": px_pts[0][1], "display": display_id}
+    if verb in ("circle", "ellipse") and "color" not in args:
+        cx, cy = _px(args.get("cx", args.get("x", 0)), args.get("cy", args.get("y", 0)))
+        if verb == "circle":
+            r = int(round(float(args.get("r", 20))))
+            segs = int(round(float(args.get("segments", 36))))
+            return f"circle {cx} {cy} {r} {segs}", {"x": cx, "y": cy, "display": display_id}
+        rx = int(round(float(args.get("rx", 30))))
+        ry = int(round(float(args.get("ry", 20))))
+        angle = float(args.get("angle", 0.0))
+        return f"ellipse {cx} {cy} {rx} {ry} {angle:g}", {"x": cx, "y": cy, "display": display_id}
     if verb == "scroll":
         px, py = _px(args["x"], args["y"])
         dx = int(args.get("dx", 0))
@@ -404,8 +424,12 @@ class _SkydiveWireExecutor:
                         params={"points": pts, "frame_w": fw, "frame_h": fh, "width": 4.8},
                     )
             if self._session.mode == "dry-run":
-                return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
-            return await self._local_executor().execute(cmd, use_frame)
+                if self._session.latest_app_frame is not None and not is_android and "color" not in cmd.args:
+                    pass  # Forward canvas mouse/stroke/shape verbs over WS computer.commands.
+                else:
+                    return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
+            else:
+                return await self._local_executor().execute(cmd, use_frame)
 
         # Android phone target (ADB) or headless/WebConsole session without an App ScreenCaptureKit stream:
         # execute touch/GUI/keyboard/wait actions directly via the resolved target executor.
@@ -571,8 +595,8 @@ class SkydiveAppSession:
         self._desktop_audio_tasks: set[asyncio.Task[Any]] = set()
         self._partial_asr_task: asyncio.Task[Any] | None = None
         self._speech_filter = SelectiveSpeechFilter()
-        self._desktop_audio = DesktopAudioRouter(sample_rate=base_runtime.cfg.vad.sample_rate)
         self._frame_buffer = FrameIngestionBuffer()
+        self._desktop_audio = DesktopAudioRouter(sample_rate=base_runtime.cfg.vad.sample_rate)
         self._last_partial_text: str = ""
         self._early_acted_count: int = 0
         self._early_attempt_count: int = 0
@@ -641,6 +665,7 @@ class SkydiveAppSession:
             decision_router=getattr(base_runtime, "decision_router", None),
         )
         self.runtime.on_event(self._on_runtime_event)
+        self._desktop_audio.audio_reflex = getattr(self.runtime, "audio_reflex", None)
 
     def _now(self) -> float:
         return round(time.monotonic() - self._t0, 6)
@@ -1305,7 +1330,13 @@ class SkydiveAppSession:
             # Ignore host desktop App ScreenCaptureKit stream while controlling an Android phone via ADB
             if self._resolved_target() == "android":
                 return
-            frame = self._frame_buffer.ingest_jpeg(payload, seq=seq)
+            frame = self._frame_buffer.ingest_jpeg(
+                payload,
+                seq=seq,
+                tracker=getattr(self.runtime, "visual_tracker", None),
+                triggers=getattr(self.runtime, "visual_triggers", None),
+                runtime=self.runtime,
+            )
             if frame is None:
                 return
             self._app_frames_by_seq = self._frame_buffer.by_seq
@@ -1379,6 +1410,7 @@ class SkydiveAppSession:
                         asr=self.runtime.asr,
                         runtime=self.runtime,
                         frame=self.latest_app_frame,
+                        frame_ring=self._frame_buffer.ring,
                         emit_cb=self.emit,
                     )
                 )
