@@ -29,13 +29,30 @@ _SELECTIVE_STOP_REV_RE = re.compile(
     rf"[^.;\n]{{0,45}}?\b(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_KEY_ALT}|[a-z0-9])\b",
     re.IGNORECASE,
 )
+# Cross-sentence selective stop fallback: "Press Space or click Stop immediately when told to stop."
+_CROSS_STOP_RE = re.compile(
+    rf"\b(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_KEY_ALT}|[a-z0-9])\b"
+    r"[^.;\n]{0,80}?\bwhen\s+(?:(?:you(?:'re|\s+are)\s+)|(?:someone\s+tells\s+you\s+to\s+))?(?:told|asked|stop\b)"
+    r"(?:\s+to\s+stop)?\b",
+    re.IGNORECASE,
+)
+_CROSS_STOP_REV_RE = re.compile(
+    r"\bwhen\s+(?:you(?:'re|\s+are)\s+)?(?:told|asked)\s+to\s+stop\b"
+    rf"[^.;\n]{{0,60}}?\b(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_KEY_ALT}|[a-z0-9])\b",
+    re.IGNORECASE,
+)
+_PERSONA_RE = re.compile(
+    r"(?i:\b(?:you\s+are|your\s+name\s+is|act\s+as|call\s+yourself|respond\s+as)\s+)([A-Z][a-zA-Z0-9_-]{1,20})\b"
+)
+_IGNORED_PERSONAS = frozenset({"playing", "the", "an", "a", "in", "on", "it", "you", "they", "he", "she", "we", "i", "user", "player"})
 _NEG_OR_OTHER_RE = re.compile(
     r"\b(?:ignore|don'?t\s+stop|do\s+not\s+stop|negated|other\s+addressee|different\s+name|quoted|someone\s+else|not\s+you)\b",
     re.IGNORECASE,
 )
 
 _HOLD_FOLLOW_RE = re.compile(
-    r"\b(?:hold\s+(?:and\s+)?(?:drag|follow|track)|keep\s+(?:holding|the\s+mouse\s+down|cursor\s+on)|drag\s+along\s+with)\b",
+    r"\b(?:hold\s+(?:and\s+)?(?:drag|follow|track)|keep\s+(?:holding|the\s+mouse\s+down|cursor\s+on)|drag\s+along\s+with|"
+    r"press\s+and\s+hold|hold\s+down|cover\s+the|hide\s+the|mask\s+the|let\s+go)\b",
     re.IGNORECASE,
 )
 _MULTI_TRACK_RE = re.compile(
@@ -71,14 +88,27 @@ def _normalize_key(raw: str) -> str:
     return _STOP_KEY_ALIASES.get(low, low)
 
 
-def _match_selective_stop(goal: str) -> tuple[str, str] | None:
+def _extract_persona_name(goal: str) -> str | None:
+    for m in _PERSONA_RE.finditer(goal or ""):
+        cand = m.group(1).strip()
+        if cand.lower() not in _IGNORED_PERSONAS:
+            return cand
+    return None
+
+
+def _match_selective_stop(goal: str) -> tuple[str | None, str] | None:
     for pattern in (_SELECTIVE_STOP_RE, _SELECTIVE_STOP_REV_RE):
         m = pattern.search(goal)
         if m:
             key = _normalize_key(m.group("key"))
             name = m.group("name").strip()
-            if name.lower() not in {"it", "you", "they", "he", "she", "we", "i", "the", "a", "an", "user", "player"}:
+            if name.lower() not in _IGNORED_PERSONAS:
                 return name, key
+    persona = _extract_persona_name(goal)
+    for pattern in (_CROSS_STOP_RE, _CROSS_STOP_REV_RE):
+        m = pattern.search(goal)
+        if m:
+            return persona, _normalize_key(m.group("key"))
     return None
 
 
@@ -97,12 +127,19 @@ def bind_goal_capabilities(
         return {"armed": armed, "hints": hints, "constraints": constraints}
 
     wm = working_memory if working_memory is not None else getattr(reflex_bridge, "working_memory", None)
+    persona = _extract_persona_name(text)
+    if persona and reflex_bridge is not None:
+        sf = getattr(getattr(reflex_bridge, "audio_reflex", None), "_speech_filter", None)
+        if sf is not None and hasattr(sf, "add_agent_name"):
+            sf.add_agent_name(persona)
 
     stop_match = _match_selective_stop(text)
     if stop_match is not None:
         addressee, key = stop_match
-        cmd_line = f'watch_audio intent=direct_stop addressee={addressee} action="press {key}" cooldown_s=1.5'
-        rule_note = f"Selective stop: press {key} ONLY on direct stop addressed to {addressee}."
+        addr_part = f" addressee={addressee}" if addressee else ""
+        cmd_line = f'watch_audio intent=direct_stop{addr_part} action="press {key}" cooldown_s=1.5'
+        who = addressee or "the agent"
+        rule_note = f"Selective stop: press {key} ONLY on direct stop addressed to {who}."
         if _NEG_OR_OTHER_RE.search(text):
             rule_note += " Ignore negated stops, quotes, and other addressees."
         constraints.append(rule_note)
@@ -111,6 +148,7 @@ def bind_goal_capabilities(
             res = reflex_bridge.dispatch_line(cmd_line)
             if getattr(res, "ok", False):
                 armed.append(cmd_line)
+                print(f"[REFLEX ARMED] {cmd_line}", flush=True)
 
     if _HOLD_FOLLOW_RE.search(text):
         hints.append("Reflex hold-drag: hold_track x=X y=Y  (release with: track_stop)")

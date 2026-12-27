@@ -431,6 +431,9 @@ class _SkydiveWireExecutor:
             else:
                 return await self._local_executor().execute(cmd, use_frame)
 
+        if verb in ("press", "hotkey") and time.monotonic() < self._session._audio_stop_guard_until:
+            return ActionResult(command=cmd, ok=True, elapsed_ms=0.0, simulated=True, error="suppressed_post_audio_stop")
+
         # Android phone target (ADB) or headless/WebConsole session without an App ScreenCaptureKit stream:
         # execute touch/GUI/keyboard/wait actions directly via the resolved target executor.
         target_kind = self._session._resolved_target()
@@ -596,7 +599,12 @@ class SkydiveAppSession:
         self._partial_asr_task: asyncio.Task[Any] | None = None
         self._speech_filter = SelectiveSpeechFilter()
         self._frame_buffer = FrameIngestionBuffer()
-        self._desktop_audio = DesktopAudioRouter(sample_rate=base_runtime.cfg.vad.sample_rate)
+        self._desktop_audio = DesktopAudioRouter(
+            sample_rate=base_runtime.cfg.vad.sample_rate,
+            speech_filter=self._speech_filter,
+        )
+        self._audio_stop_guard_until: float = 0.0
+        self._audio_stop_action: str = ""
         self._last_partial_text: str = ""
         self._early_acted_count: int = 0
         self._early_attempt_count: int = 0
@@ -677,13 +685,27 @@ class SkydiveAppSession:
                     self.runtime.cfg.agent.coord_space,
                 )
         audio_reflex = getattr(self.runtime, "audio_reflex", None)
-        if audio_reflex is not None and hasattr(audio_reflex, "on_audio_watch_fire"):
-            audio_reflex.on_audio_watch_fire = lambda _rid, action, _text: self.dispatch_fast_action(action)
+        if audio_reflex is not None:
+            audio_reflex._speech_filter = self._speech_filter
+            if hasattr(audio_reflex, "on_audio_watch_fire"):
+                audio_reflex.on_audio_watch_fire = self._handle_audio_watch_fire
         if hasattr(self._desktop_audio, "set_partial_watch_hook"):
             self._desktop_audio.set_partial_watch_hook(
                 base_runtime.asr,
-                lambda _rid, action, _text: self.dispatch_fast_action(action),
+                self._handle_audio_watch_fire,
             )
+
+    def _handle_audio_watch_fire(self, rule_id: str, action: str, text: str) -> None:
+        print(f"[REFLEX AUDIO_WATCH] rule={rule_id} action={action!r} text={text!r}", flush=True)
+        self.dispatch_fast_action(action)
+        self._audio_stop_guard_until = time.monotonic() + 1.8
+        self._audio_stop_action = action.strip().lower()
+        self.runtime.push_live_stream_update(
+            speech=(
+                f"Live reflex ALREADY FIRED `{action}` for direct stop ({text!r}) "
+                "— do NOT press stop again; wait for next round."
+            )
+        )
 
     def dispatch_fast_action(self, line: str) -> None:
         """Thread-safe direct Tier 0.5 WS command dispatch (zero VLM round-trip)."""

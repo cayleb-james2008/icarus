@@ -134,9 +134,8 @@ class DesktopAudioRouter:
 
     def reset(self) -> None:
         self._buf.clear(); self._tag_buf.clear(); self._in_speech, self._silence_chunks = False, 0
-        self._onset_rel_s = self._onset_mono = self._last_flushed_onset_mono = self._base_ts = None
+        self._onset_rel_s = self._onset_mono = self._last_flushed_onset_mono = self._base_ts = self._last_snap = self._pending_correction = None
         self._last_sound_note_t = self._last_partial_watch_t = self._pending_correction_t = -1e9
-        self._last_snap = self._pending_correction = None
 
     def _rel_time(self, ts: float | None, span_t_mono: float) -> float:
         if ts is None:
@@ -207,10 +206,9 @@ class DesktopAudioRouter:
         if not clean:
             return []
         hits = list(reflex.eval_audio_watch(clean, t_mono=now_mono()))
-        if use_cb is not None:
+        if use_cb is not None and getattr(reflex, "on_audio_watch_fire", None) != use_cb:
             for rule_id, action in hits:
-                if inspect.isawaitable(res := use_cb(rule_id, action, clean)):
-                    await res
+                if inspect.isawaitable(res := use_cb(rule_id, action, clean)): await res
         return hits
 
     def _analyze_snap(self, pcm16k: bytes, *, rel_t: float) -> tuple[str | None, NonSpeechSnapshot | None]:
@@ -271,6 +269,8 @@ class DesktopAudioRouter:
                 else:
                     self._pending_correction = None
                 intent_res = self.speech_filter.classify(clean)
+                if self.audio_reflex is not None and hasattr(self.audio_reflex, "has_audio_watches") and self.audio_reflex.has_audio_watches():
+                    self.audio_reflex.eval_audio_watch(clean, t_mono=now_t)
                 note = format_desktop_audio_note(clean, onset_s=rel_t, metadata=metadata)
                 if (intent_tag := format_intent_tag(intent_res)):
                     note = f"{note} {intent_tag}"

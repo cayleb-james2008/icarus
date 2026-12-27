@@ -11,11 +11,7 @@ from ..context.working_memory import WorkingMemory
 from ..perception.blob_tracker import MultiBlobTracker
 from ..perception.scene_mask import extract_obstacle_mask
 
-SUPPORTED_REFLEX_COMMANDS = frozenset({
-    "track_start", "track_follow", "hold_track", "track_stop",
-    "watch_cue", "draw_path", "audio_match", "rhythm_follow", "pin_memory",
-    "watch_audio", "auto_repeat", "audio_capture", "multi_track_auto", "reflex_clear",
-})
+SUPPORTED_REFLEX_COMMANDS = frozenset({"track_start", "track_follow", "hold_track", "track_stop", "watch_cue", "draw_path", "audio_match", "rhythm_follow", "pin_memory", "watch_audio", "auto_repeat", "audio_capture", "multi_track_auto", "reflex_clear"})
 
 
 @dataclass
@@ -63,12 +59,7 @@ def _decode_frame_bgr(frame: Any) -> np.ndarray | None:
 class ReflexBridge:
     """Routes structured Tier 0.5 commands to Visual/Audio reflex engines & fast WS dispatch."""
 
-    def __init__(
-        self, *, tracker: Any | None = None, triggers: Any | None = None,
-        planner: Any | None = None, audio_reflex: Any | None = None,
-        blob_tracker: MultiBlobTracker | None = None, working_memory: WorkingMemory | None = None,
-        fast_action_cb: Callable[[str], Any] | None = None,
-    ) -> None:
+    def __init__(self, *, tracker: Any | None = None, triggers: Any | None = None, planner: Any | None = None, audio_reflex: Any | None = None, blob_tracker: MultiBlobTracker | None = None, working_memory: WorkingMemory | None = None, fast_action_cb: Callable[[str], Any] | None = None) -> None:
         self.tracker, self.triggers, self.planner, self.audio_reflex = tracker, triggers, planner, audio_reflex
         self.blob_tracker = blob_tracker if blob_tracker is not None else MultiBlobTracker()
         self.working_memory = working_memory if working_memory is not None else WorkingMemory()
@@ -132,6 +123,7 @@ class ReflexBridge:
                 self._emit_fast(line); emitted.append(line)
         return emitted
     def _stop_auto_repeat(self) -> None:
+        if self.audio_reflex is not None and hasattr(self.audio_reflex, "stop_auto_repeat"): self.audio_reflex.stop_auto_repeat()
         self._repeat_stop.set()
         if (t := self._repeat_thread) is not None and t.is_alive() and t is not threading.current_thread(): t.join(timeout=0.5)
         self._repeat_thread = None
@@ -139,7 +131,9 @@ class ReflexBridge:
         emitted = [f"mouse_up {int(round(x))} {int(round(y))}" for x, y in self._held_tracks.values()]
         for act in emitted: self._emit_fast(act)
         self._held_tracks.clear(); self._stop_auto_repeat()
-        if self.audio_reflex is not None and hasattr(self.audio_reflex, "stop_rhythm"): self.audio_reflex.stop_rhythm()
+        if self.audio_reflex is not None:
+            if hasattr(self.audio_reflex, "clear_all"): self.audio_reflex.clear_all()
+            elif hasattr(self.audio_reflex, "stop_rhythm"): self.audio_reflex.stop_rhythm()
         if self.tracker is not None and hasattr(self.tracker, "clear"): self.tracker.clear()
         if self.triggers is not None and hasattr(self.triggers, "clear"): self.triggers.clear()
         elif self.triggers is not None and isinstance(r := getattr(self.triggers, "_rules", None), dict): r.clear()
@@ -152,7 +146,8 @@ class ReflexBridge:
         if self.audio_reflex is not None and hasattr(self.audio_reflex, "rhythm_active"):
             try: a = self.audio_reflex.rhythm_active; c += int(bool(a() if callable(a) else a))
             except Exception: pass
-        return c + len(self.audio_watches) + int(self.blob_tracker.active) + int(self._repeat_thread is not None and self._repeat_thread.is_alive())
+        ar_on = bool(getattr(self.audio_reflex, "auto_repeat_active", False)) or (self._repeat_thread is not None and self._repeat_thread.is_alive())
+        return c + len(self.audio_watches) + int(self.blob_tracker.active) + int(ar_on)
 
     def dispatch_line(self, line: str) -> ReflexBridgeResult:
         if not (raw := (line or "").strip()): return ReflexBridgeResult(False, False, "empty_command")
@@ -240,27 +235,38 @@ class ReflexBridge:
     def _cmd_audio_capture(self, a: dict[str, Any]) -> ReflexBridgeResult:
         if self.audio_reflex is None: return ReflexBridgeResult(True, False, "audio_reflex_unavailable")
         name, secs, act, thr = str(a.get("name") or "REF").strip(), max(0.2, float(a.get("seconds", 4.0))), str(a.get("action") or "").strip(), float(a.get("threshold", 0.78))
-        if hasattr(self.audio_reflex, "capture_and_register"): self.audio_reflex.capture_and_register(name, seconds=secs, threshold=thr)
+        cap: dict[str, Any] = {}
+        if hasattr(self.audio_reflex, "capture_melody"):
+            try: cap = self.audio_reflex.capture_melody(name, seconds=secs, threshold=thr)
+            except ValueError as exc: return ReflexBridgeResult(True, False, f"audio_capture_error: {exc}")
         if act: self._melody_actions[name] = act; self._ensure_audio_callbacks()
-        return ReflexBridgeResult(True, True, f"armed audio_capture {name} ({secs:.1f}s)", data={"name": name, "seconds": secs, "threshold": thr, "action": act or None})
+        print(f"[REFLEX] audio_capture {name} ({secs:.1f}s thr={thr:.2f})", flush=True)
+        return ReflexBridgeResult(True, True, f"armed audio_capture {name} ({secs:.1f}s)", data={"name": name, "seconds": secs, "threshold": thr, "action": act or None, "capture": cap})
     def _cmd_watch_audio(self, a: dict[str, Any]) -> ReflexBridgeResult:
         intent, act = str(a.get("intent") or "direct_stop").strip().lower(), str(a.get("action") or "").strip()
         if not act: return ReflexBridgeResult(True, False, "watch_audio requires action")
         addr, cd = str(a.get("addressee") or "").strip().lower(), float(a.get("cooldown_s", 1.5))
-        entry = {"intent": intent, "action": act, "addressee": addr, "cooldown_s": cd, "last_fire": -1e9}
+        rid = f"watch_{len(self.audio_watches)}"
+        entry = {"rule_id": rid, "intent": intent, "action": act, "addressee": addr, "cooldown_s": cd, "last_fire": -1e9}
         self.audio_watches.append(entry)
-        if self.audio_reflex is not None and hasattr(self.audio_reflex, "watch_intent"): self.audio_reflex.watch_intent(intent, action=act, addressee=addr or None, cooldown_s=cd)
+        if self.audio_reflex is not None:
+            if addr and hasattr(sf := getattr(self.audio_reflex, "_speech_filter", None), "add_agent_name"): sf.add_agent_name(addr)
+            if hasattr(self.audio_reflex, "register_audio_watch"): self.audio_reflex.register_audio_watch(rid, intent=intent, action=act, addressee=addr or None, cooldown_s=cd)
         return ReflexBridgeResult(True, True, f"armed watch_audio {intent} -> {act}", data=entry)
     def _cmd_auto_repeat(self, a: dict[str, Any]) -> ReflexBridgeResult:
         if a.get("stop"): self._stop_auto_repeat(); return ReflexBridgeResult(True, True, "stopped auto_repeat")
         act, ms = str(a.get("action") or "").strip(), max(30, int(float(a.get("interval_ms", 350))))
         if not act: return ReflexBridgeResult(True, False, "auto_repeat requires action")
-        self._stop_auto_repeat(); self._repeat_stop.clear()
-        def _loop() -> None:
-            while not self._repeat_stop.is_set():
-                self._emit_fast(act)
-                if self._repeat_stop.wait(ms / 1000.0): break
-        self._repeat_thread = threading.Thread(target=_loop, name="reflex-auto-repeat", daemon=True); self._repeat_thread.start()
+        self._stop_auto_repeat()
+        if self.audio_reflex is not None and hasattr(self.audio_reflex, "start_auto_repeat"):
+            self.audio_reflex.start_auto_repeat(lambda _i, _t, _act=act: self._emit_fast(_act), interval_ms=ms, pause_s_on_stop=2.5)
+        else:
+            self._repeat_stop.clear()
+            def _loop() -> None:
+                while not self._repeat_stop.is_set():
+                    self._emit_fast(act)
+                    if self._repeat_stop.wait(ms / 1000.0): break
+            self._repeat_thread = threading.Thread(target=_loop, name="reflex-auto-repeat", daemon=True); self._repeat_thread.start()
         return ReflexBridgeResult(True, True, f"started auto_repeat {act} ({ms}ms)", data={"action": act, "interval_ms": ms})
     def _cmd_multi_track_auto(self, a: dict[str, Any]) -> ReflexBridgeResult:
         if (mark := _parse_point(a.get("mark"))) is None: return ReflexBridgeResult(True, False, "multi_track_auto requires mark=x,y")

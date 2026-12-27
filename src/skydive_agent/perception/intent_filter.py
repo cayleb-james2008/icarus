@@ -130,6 +130,12 @@ class SelectiveSpeechFilter:
         self.agent_names: tuple[str, ...] = names or DEFAULT_AGENT_NAMES
         self._agent_set: frozenset[str] = frozenset(self.agent_names)
 
+    def add_agent_name(self, name: str) -> None:
+        low = (name or "").strip().lower()
+        if low and low not in self._agent_set:
+            self.agent_names = self.agent_names + (low,)
+            self._agent_set = frozenset(self.agent_names)
+
     def _extract_addressee(self, text: str) -> tuple[str | None, str, bool]:
         """Return (addressee_lower, body_text, is_agent)."""
         m = _LEADING_ADDRESSEE_RE.match(text)
