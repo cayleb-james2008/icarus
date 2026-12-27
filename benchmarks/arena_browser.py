@@ -119,7 +119,12 @@ class ArenaBrowser:
             "--autoplay-policy=no-user-gesture-required", "--disable-dev-shm-usage",
             "--no-first-run", "--no-default-browser-check",
         ]
-        launch_kwargs: dict[str, Any] = {"headless": self.headless, "env": env, "args": args}
+        launch_kwargs: dict[str, Any] = {
+            "headless": self.headless,
+            "env": env,
+            "args": args,
+            "ignore_default_args": ["--mute-audio"],
+        }
         exe = _resolve_chromium_path()
         if exe:
             launch_kwargs["executable_path"] = exe
