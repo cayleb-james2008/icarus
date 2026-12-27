@@ -159,22 +159,27 @@ def test_premature_done_guard_helpers_and_runtime(tmp_path) -> None:
 def test_prune_old_images_keeps_latest_6_turns() -> None:
     cfg = ContextConfig(max_retained_images=6)
     mem = SharedKVCacheMemory32K("system prompt", cfg)
+    # Within hysteresis window (<=24 turns), prefix stays immutable for 100% KV cache hits.
     for i in range(1, 11):
         mem.append_user(f"turn {i} note", frame=_frame(i), tag=f"t{i}")
         mem.append_assistant(f"ok {i}", tag=f"a{i}")
-
+    assert mem.stats()["attached_images"] == 10
+    # Crossing high-water mark (>24) prunes older turns in one batch down to 6.
+    for i in range(11, 26):
+        mem.append_user(f"turn {i} note", frame=_frame(i), tag=f"t{i}")
+        mem.append_assistant(f"ok {i}", tag=f"a{i}")
     assert mem.stats()["attached_images"] == 6
     msgs = mem.messages()
     user_msgs = [m for m in msgs if m["role"] == "user"]
-    assert len(user_msgs) == 10
+    assert len(user_msgs) == 25
 
-    for i in range(4):
+    for i in range(19):
         m = user_msgs[i]
         assert isinstance(m["content"], str)
         assert f"turn {i + 1} note" in m["content"]
         assert f"[archived frame seq={i + 1}]" in m["content"]
 
-    for i in range(4, 10):
+    for i in range(19, 25):
         m = user_msgs[i]
         assert isinstance(m["content"], list)
         assert any(p.get("type") == "image_url" for p in m["content"])

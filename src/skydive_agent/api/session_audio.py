@@ -65,13 +65,13 @@ def format_intent_tag(res: IntentResult) -> str:
     """Format compact `SelectiveSpeechFilter` metadata when informative."""
     name = res.addressee.capitalize() if res.addressee else None
     if res.intent == SpeechIntent.DIRECT_STOP:
-        return f"[intent=direct_stop addressee={name}]" if name else "[intent=direct_stop]"
+        return f"[intent=direct_stop addressee={name} -> STOP NOW]" if name else "[intent=direct_stop -> STOP NOW]"
     if res.intent == SpeechIntent.NEGATED_STOP:
-        return "[intent=negated_stop]"
+        return "[intent=negated_stop -> KEEP GOING, DO NOT STOP]"
     if res.intent == SpeechIntent.QUOTED_SPEECH:
-        return "[intent=quoted_speech]"
+        return "[intent=quoted_speech -> IGNORE, DO NOT STOP]"
     if res.intent == SpeechIntent.OTHER_ADDRESSEE:
-        return f"[intent=other_addressee addressee={name}]" if name else "[intent=other_addressee]"
+        return f"[intent=other_addressee addressee={name} -> IGNORE, DO NOT STOP]" if name else "[intent=other_addressee -> IGNORE, DO NOT STOP]"
     if res.intent == SpeechIntent.SELF_CORRECTION:
         return f'[intent=self_correction revised="{res.revised_text}"]' if res.revised_text else "[intent=self_correction]"
     return ""

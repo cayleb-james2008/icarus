@@ -1715,11 +1715,16 @@ class SkyDiveRuntime:
                     needs_reflect = False
 
                 if not needs_reflect:
+                    only_narration_say = (
+                        bool(step_results)
+                        and all(r.command.verb == "say" for r in step_results)
+                        and not fast_emitted_done
+                    )
                     genuinely_finished = (
                         (fast_emitted_done and not premature_done)
                         or overlay_only
                         or proactive_pure_speech
-                        or (not had_gui_action and not is_pure_wait and not fast_escalated)
+                        or (not had_gui_action and not is_pure_wait and not fast_escalated and not only_narration_say)
                         or step >= self.cfg.agent.max_steps_per_task
                     )
                     all_steps.append({

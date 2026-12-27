@@ -78,10 +78,10 @@ def test_selective_speech_filter_annotates_desktop_speech() -> None:
     router = DesktopAudioRouter(sample_rate=16000, sound_note_interval_s=10.0)
     router._last_sound_note_t = now_mono()
     cases = [
-        ("Nova, stop now", "[intent=direct_stop addressee=Nova]"),
-        ("don't stop the music", "[intent=negated_stop]"),
-        ('he said "stop everything"', "[intent=quoted_speech]"),
-        ("Sam, grab the coffee", "[intent=other_addressee addressee=Sam]"),
+        ("Nova, stop now", "[intent=direct_stop addressee=Nova -> STOP NOW]"),
+        ("don't stop the music", "[intent=negated_stop -> KEEP GOING, DO NOT STOP]"),
+        ('he said "stop everything"', "[intent=quoted_speech -> IGNORE, DO NOT STOP]"),
+        ("Sam, grab the coffee", "[intent=other_addressee addressee=Sam -> IGNORE, DO NOT STOP]"),
         ("go left, no wait go right", '[intent=self_correction revised="go right"]'),
     ]
     for transcript, expected_tag in cases:

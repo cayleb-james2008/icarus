@@ -220,7 +220,13 @@ class SharedKVCacheMemory32K:
             )
         )
         if (frame is not None or extra_frames) and getattr(self.cfg, "max_retained_images", 0) > 0:
-            self.prune_old_images(keep_latest_turns=int(self.cfg.max_retained_images))
+            # Hysteresis block pruning: keep prefix KV-cache immutable across turns!
+            # Only prune oldest image turns in one batch once we exceed high-water mark.
+            keep_low = max(4, int(self.cfg.max_retained_images))
+            high_water = max(keep_low + 16, keep_low * 4)
+            img_turns = sum(1 for t in self._turns if t.role == "user" and t.all_frames())
+            if img_turns > high_water:
+                self.prune_old_images(keep_latest_turns=keep_low)
         return self._maybe_block_evict()
 
     def append_assistant(self, text: str, *, tag: str = "", ts: float | None = None) -> None:
