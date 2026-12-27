@@ -668,8 +668,19 @@ class SkydiveAppSession:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._desktop_audio.audio_reflex = getattr(self.runtime, "audio_reflex", None)
         rb = getattr(self.runtime, "reflex_bridge", None)
-        if rb is not None and hasattr(rb, "set_fast_action_cb"):
-            rb.set_fast_action_cb(self.dispatch_fast_action)
+        if rb is not None:
+            if hasattr(rb, "set_fast_action_cb"):
+                rb.set_fast_action_cb(self.dispatch_fast_action)
+            if hasattr(rb, "set_frame_context"):
+                rb.set_frame_context(
+                    lambda: self.latest_app_frame or self.runtime.latest_frame,
+                    self.runtime.cfg.agent.coord_space,
+                )
+        audio_reflex = getattr(self.runtime, "audio_reflex", None)
+        if audio_reflex is not None and hasattr(audio_reflex, "on_audio_watch_fire"):
+            audio_reflex.on_audio_watch_fire = self.dispatch_fast_action
+        if hasattr(self._desktop_audio, "set_partial_watch_hook"):
+            self._desktop_audio.set_partial_watch_hook(self.dispatch_fast_action)
 
     def dispatch_fast_action(self, line: str) -> None:
         """Thread-safe direct Tier 0.5 WS command dispatch (zero VLM round-trip)."""
@@ -1959,6 +1970,9 @@ class SkydiveAppSession:
             self._tts_synth_task = None
             self._discard_pending_speech()
             await cancel_session_tasks(self, reason="client_disconnected")
+            rb = getattr(self.runtime, "reflex_bridge", None)
+            if rb is not None and hasattr(rb, "clear_all"):
+                rb.clear_all()
             self._frame_buffer.clear()
             if self._realtime is not None:
                 await self._realtime.aclose()

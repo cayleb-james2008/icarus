@@ -76,6 +76,8 @@ class FrameIngestionBuffer:
         self.latest_seq: int = 0
         self.last_frame_at: float = 0.0
         self._last_track_note_t: float = 0.0
+        self._last_blob_note_t: float = 0.0
+        self._last_blob_settled: bool | None = None
 
     def __len__(self) -> int:
         return len(self.ring)
@@ -108,7 +110,7 @@ class FrameIngestionBuffer:
             self.latest_frame = frame
             self.last_frame_at = ts
 
-        if runtime is not None and (tracker is not None or triggers is not None):
+        if runtime is not None and (tracker is not None or triggers is not None or reflex_bridge is not None):
             self._tick_armed_reflexes(
                 payload, frame, ts, tracker=tracker, triggers=triggers, runtime=runtime, reflex_bridge=reflex_bridge,
             )
@@ -125,12 +127,14 @@ class FrameIngestionBuffer:
         runtime: Any,
         reflex_bridge: Any | None = None,
     ) -> None:
-        """Run VisualTracker/VisualTriggerEngine ONLY when targets or cues are armed."""
+        """Run VisualTracker/MultiBlobTracker/VisualTriggerEngine ONLY when armed."""
         has_tracks = bool(getattr(tracker, "_tracks", None)) if tracker is not None else False
+        blob_tracker = getattr(reflex_bridge, "blob_tracker", None) if reflex_bridge is not None else None
+        has_blobs = bool(getattr(blob_tracker, "active", False)) if blob_tracker is not None else False
         rules = getattr(triggers, "_rules", None) if triggers is not None else None
         done = getattr(triggers, "_done", set()) if triggers is not None else set()
         has_cues = bool(rules and any(rid not in done for rid in rules))
-        if not has_tracks and not has_cues:
+        if not has_tracks and not has_blobs and not has_cues:
             return
 
         bgr = _decode_bgr(payload)
@@ -155,6 +159,33 @@ class FrameIngestionBuffer:
                     )
             except Exception as exc:
                 print(f"[VISUAL_TRACK ERROR] {exc}", flush=True)
+
+        if has_blobs and blob_tracker is not None:
+            try:
+                blobs = blob_tracker.update(bgr, t_mono=ts)
+                marked = blob_tracker.get_marked() if hasattr(blob_tracker, "get_marked") else None
+                focus = [marked] if marked is not None else blobs[:4]
+                cur_settled = bool(marked.settled) if marked is not None else None
+                if focus and ((ts - self._last_blob_note_t) >= 0.25 or cur_settled != self._last_blob_settled):
+                    self._last_blob_note_t = ts
+                    self._last_blob_settled = cur_settled
+                    coords = ", ".join(
+                        f"{b.blob_id}=({b.nx:.0f},{b.ny:.0f},settled={'true' if b.settled else 'false'})"
+                        for b in focus
+                    )
+                    runtime.push_live_stream_update(
+                        speech=f"Live blob track [seq={frame.seq}]: {coords}",
+                        frame=frame,
+                    )
+                    wm = getattr(reflex_bridge, "working_memory", None)
+                    if wm is not None and marked is not None:
+                        wm.set_entity(
+                            f"blob:{marked.blob_id}",
+                            {"nx": marked.nx, "ny": marked.ny, "settled": marked.settled, "marked": True},
+                            source="reflex",
+                        )
+            except Exception as exc:
+                print(f"[BLOB_TRACK ERROR] {exc}", flush=True)
 
         if has_cues and triggers is not None:
             try:

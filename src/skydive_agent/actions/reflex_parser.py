@@ -21,6 +21,11 @@ REFLEX_VERBS: frozenset[str] = frozenset(
         "audio_match",
         "rhythm_follow",
         "pin_memory",
+        "watch_audio",
+        "auto_repeat",
+        "audio_capture",
+        "multi_track_auto",
+        "reflex_clear",
     }
 )
 
