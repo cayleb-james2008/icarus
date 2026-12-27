@@ -51,13 +51,29 @@ _NEGATED_STOP_RE = re.compile(
 
 _SELF_CORRECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"(?:^|[,\s—–-]+)(?:no\s*,?\s*wait|wait\s*,?\s*no|sorry\s*,?\s*i\s+mean|i\s+mean|"
-        r"scratch\s+that|never\s*mind|correction)\s*[,:\-—–]*\s+(.+)$",
+        r"(?:^|[,\s—–-]+)(?:no\s*,?\s*wait|wait\s*,?\s*no|no\s*,?\s*actually|wait\s*,?\s*actually|"
+        r"sorry\s*,?\s*i\s+mean|i\s+mean|scratch\s+that|never\s*mind|correction)\s*[,:\-—–]*\s+(.+)$",
         re.I,
     ),
     re.compile(r"(?:^|[,\s—–-]+)(?:actually|rather)\s*[,:\-—–]+\s*(.+)$", re.I),
     re.compile(r"^\s*(?:actually|correction|wait\s+no|never\s*mind)\s+(.+)$", re.I),
 )
+
+_DANGLING_CORRECTION_RE = re.compile(
+    r"(?:(?:^|[,\s—–-]+)(?:no\s*,?\s*actually|wait\s*,?\s*actually|no\s*,?\s*wait|wait\s*,?\s*no|"
+    r"never\s*mind|scratch\s+that|sorry\s*,?\s*i\s+mean|i\s+mean)(?:\s*[,.!?:;—–-]+|\s*\.\.\.)*"
+    r"|(?:^|[,\s—–-]+)(?:actually|correction)(?:\s*[,—–:-]+|\s*\.\.\.)"
+    r"|^\s*(?:actually|correction))\s*$",
+    re.I,
+)
+
+
+def is_dangling_self_correction(transcript: str) -> bool:
+    """Return True if an utterance ends with a self-correction lead-in and no revised clause yet."""
+    clean = " ".join((transcript or "").split()).strip()
+    if not clean or not re.search(r"[A-Za-z]", clean):
+        return False
+    return bool(_DANGLING_CORRECTION_RE.search(clean))
 
 _STOP_NOUN_PREFIX_RE = re.compile(
     rf"\b(?:bus|train|next|last|first|full|pit|one|non-?|truck|rest|fuel|door|dead|hard)\s+{_STOP_WORDS}\b"
