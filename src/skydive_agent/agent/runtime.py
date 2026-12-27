@@ -43,9 +43,10 @@ from ..perception.path_planner import VisualPathPlanner
 from ..perception.visual_trigger import VisualTriggerEngine
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
 from .prompts import build_system_prompt
-from .reflector import PostActionReflector
+from .reflector import PostActionReflector, apply_memory_updates
 from .reflex_bridge import ReflexBridge, SUPPORTED_REFLEX_COMMANDS
 from .runtime_reflect import (
+    is_premature_done,
     run_cancellable_reflect,
     should_trigger_slow_reflect,
     smart_reflect_token_guard,
@@ -1653,6 +1654,18 @@ class SkyDiveRuntime:
                     if skip_ref:
                         await self._emit("decision.fast_verify", step=step, elapsed_ms=v_ms, note=v_note)
 
+                done_texts = [
+                    str(r.command.args.get("text", "")).strip()
+                    for r in step_results
+                    if r.command.verb == "done" and str(r.command.args.get("text", "")).strip()
+                ]
+                premature_done = bool(
+                    fast_emitted_done
+                    and not overlay_only
+                    and not proactive_pure_speech
+                    and any_gui_executed_in_task
+                    and is_premature_done(step, " ".join(done_texts), goal)
+                )
                 needs_reflect, reflect_reason = should_trigger_slow_reflect(
                     reflect_mode=self.cfg.agent.reflect_mode,
                     fast_stopped=fast_stopped,
@@ -1662,6 +1675,7 @@ class SkyDiveRuntime:
                     repeated_same_action=repeated_same_action,
                     cycle_len=cycle_len,
                     fast_emitted_done=fast_emitted_done,
+                    premature_done=premature_done,
                     verify_ok=verify_ok,
                     empty_stop=empty_stop,
                     fast_gave_up_noop=fast_gave_up_noop,
@@ -1701,6 +1715,13 @@ class SkyDiveRuntime:
                     needs_reflect = False
 
                 if not needs_reflect:
+                    genuinely_finished = (
+                        (fast_emitted_done and not premature_done)
+                        or overlay_only
+                        or proactive_pure_speech
+                        or (not had_gui_action and not is_pure_wait and not fast_escalated)
+                        or step >= self.cfg.agent.max_steps_per_task
+                    )
                     all_steps.append({
                         "step": step,
                         "fast_ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
@@ -1708,8 +1729,20 @@ class SkyDiveRuntime:
                         "actions": [r.to_dict() for r in step_results],
                         "reflection": None,
                     })
-                    final_status = "completed"
-                    break
+                    if genuinely_finished:
+                        final_status = "completed"
+                        break
+                    # Burst cap, active reflex burst, progressing repeat, or pure wait: keep running!
+                    burst_steps = 0
+                    pending_fast_frame = post_frame
+                    summary = "; ".join(
+                        f"{r.command.raw} -> {'OK' if r.ok else f'ERR({r.error})'}" for r in step_results
+                    )
+                    if marker_pt is not None:
+                        summary += f" (red crosshair marks exact landing point {marker_pt[0]}, {marker_pt[1]})"
+                    pending_fast_summary = summary
+                    from_reflect = False
+                    continue
 
                 # ============================================================
                 # (b) POST-BURST LOW-THINK PLANNER & VERIFIER PHASE:
@@ -1732,6 +1765,11 @@ class SkyDiveRuntime:
                     loop_note = (
                         "Fast executor emitted `noop` without answering or acting on the user's direct request. "
                         "Do not leave a user request unanswered: set task_completed=false, should_continue=true, and instruct the fast executor to reply via `say \"...\"` + `done` or perform the requested action."
+                    )
+                elif premature_done:
+                    loop_note = (
+                        "Fast executor emitted `done` early (or with an in-progress status) while the goal may still be ongoing. "
+                        "Do NOT accept premature completion: verify carefully and set task_completed=false, should_continue=true unless the ENTIRE requested outcome is visibly complete."
                     )
                 else:
                     loop_note = ""
@@ -1812,6 +1850,8 @@ class SkyDiveRuntime:
                         self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
 
                     decision = report.decision
+                    if report.memory_updates:
+                        apply_memory_updates(self.working_memory, report.memory_updates, source="system2")
                     self._last_reflection = decision
                     self.history.log_reflection(
                         step,
@@ -1906,6 +1946,8 @@ class SkyDiveRuntime:
                             st = self.memory.stats()
                             self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
                         decision = report.decision
+                        if report.memory_updates:
+                            apply_memory_updates(self.working_memory, report.memory_updates, source="system2")
                         self._last_reflection = decision
                         self.history.log_reflection(
                             step,

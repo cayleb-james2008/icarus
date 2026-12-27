@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..actions.bash_tool import BashExecResult
@@ -37,7 +37,50 @@ def parse_reflection_json(raw: str) -> ReflectionDecision:
         obj["should_continue"] = obj.pop("need_continue")
     if "next_step" in obj and "next_action_plan" not in obj:
         obj["next_action_plan"] = obj.pop("next_step")
+    obj.pop("memory", None)
     return ReflectionDecision.model_validate(obj)
+
+
+def parse_memory_updates(raw: str) -> dict[str, Any]:
+    """Extract optional `memory` object (`entities`, `constraints`, `pin`) from reflection JSON."""
+    try:
+        obj = _extract_json_dict(raw)
+    except Exception:
+        return {}
+    mem = obj.get("memory")
+    if not isinstance(mem, dict):
+        return {}
+    out: dict[str, Any] = {}
+    ents = mem.get("entities")
+    if isinstance(ents, dict) and ents:
+        out["entities"] = {str(k).strip(): v for k, v in ents.items() if str(k).strip()}
+    cons = mem.get("constraints")
+    if isinstance(cons, list) and cons:
+        cleaned = [str(x).strip() for x in cons if str(x).strip()]
+        if cleaned:
+            out["constraints"] = cleaned
+    pin = mem.get("pin")
+    if isinstance(pin, str) and pin.strip():
+        out["pin"] = pin.strip()
+    return out
+
+
+def apply_memory_updates(working_memory: Any, updates: dict[str, Any], *, source: str = "system2") -> int:
+    """Commit parsed reflection `memory` updates into a `WorkingMemory` blackboard."""
+    if working_memory is None or not isinstance(updates, dict) or not updates:
+        return 0
+    applied = 0
+    for k, v in (updates.get("entities") or {}).items():
+        working_memory.set_entity(str(k), v, source=source)
+        applied += 1
+    for rule in updates.get("constraints") or []:
+        if working_memory.add_constraint(str(rule)):
+            applied += 1
+    pin = str(updates.get("pin") or "").strip()
+    if pin:
+        working_memory.pin_frame(f"reflect_pin", summary=pin)
+        applied += 1
+    return applied
 
 
 @dataclass
@@ -66,6 +109,7 @@ class ReflectionReport:
     usage: dict[str, Any]
     messages_sent: int
     evicted_before_call: bool
+    memory_updates: dict[str, Any] = field(default_factory=dict)
 
 
 class PostActionReflector:
@@ -135,7 +179,7 @@ class PostActionReflector:
             "Critically verify from the screenshot whether the ENTIRE goal (including visual quality and completeness) is truly achieved. "
             "If you need earlier interactions/screenshots or local shell info, invoke `recall_history ...` or `run_bash ...` in next_action_plan. "
             f"Otherwise write a clear ordered milestone plan in next_action_plan (with {plan_coords} for the immediate next step). "
-            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan."
+            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan (optional: memory with entities/constraints/pin)."
         )
         return await self._run_reflect_turn(
             prompt=reflect_prompt,
@@ -164,7 +208,7 @@ class PostActionReflector:
             f"{recalled.format_text()}\n"
             "Use the recalled operations and attached historical screenshots above to decide the actual task status, "
             "run another `recall_history ...` / `run_bash ...` if needed, or emit a concrete next_action_plan. "
-            "Keep reasoning concise and emit strict JSON immediately with exact keys: task_completed, should_continue, next_action_plan."
+            "Keep reasoning concise and emit strict JSON immediately with exact keys: task_completed, should_continue, next_action_plan (optional: memory)."
         )
         primary = recalled.frames[0] if recalled.frames else None
         extras = recalled.frames[1:] if len(recalled.frames) > 1 else None
@@ -194,7 +238,7 @@ class PostActionReflector:
             f"{bash_result.format_text()}\n"
             "Use the command result above to decide whether the goal is now complete, invoke another `run_bash ...` / `recall_history ...`, "
             "or provide the next concrete action plan (including `say \"...\"` if the user needs the result shown on screen). "
-            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan."
+            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan (optional: memory with entities/constraints/pin)."
         )
         return await self._run_reflect_turn(
             prompt=bash_prompt,
@@ -274,8 +318,10 @@ class PostActionReflector:
             raise
         memory.record_usage(res.usage)
 
+        memory_updates: dict[str, Any] = {}
         try:
             decision = parse_reflection_json(res.content)
+            memory_updates = parse_memory_updates(res.content)
         except Exception as exc:
             if not res.content.strip() and res.reasoning_content:
                 decision = ReflectionDecision(
@@ -302,4 +348,5 @@ class PostActionReflector:
             usage=res.usage,
             messages_sent=len(messages),
             evicted_before_call=evicted,
+            memory_updates=memory_updates,
         )

@@ -219,6 +219,8 @@ class SharedKVCacheMemory32K:
                 pinned=pinned,
             )
         )
+        if (frame is not None or extra_frames) and getattr(self.cfg, "max_retained_images", 0) > 0:
+            self.prune_old_images(keep_latest_turns=int(self.cfg.max_retained_images))
         return self._maybe_block_evict()
 
     def append_assistant(self, text: str, *, tag: str = "", ts: float | None = None) -> None:
@@ -323,23 +325,54 @@ class SharedKVCacheMemory32K:
         total = sys_tokens + sum(self._turn_tokens(t) for t in self._turns)
         return total >= int(self.input_budget * self.cfg.rollover_idle_ratio)
 
-    def prune_old_images(self, *, keep_recent_frames: int = 3) -> int:
-        """Strip older inline image bytes on non-dedup public WAN APIs after task completion.
-        Preserves all text & archived seq references (full images stay on disk for `recall_history`)."""
-        frames_seen = 0
+    def prune_old_images(
+        self,
+        keep_latest_turns: int = 6,
+        *,
+        keep_recent_frames: int | None = None,
+    ) -> int:
+        """Replace older inline `image_url` parts beyond the newest `keep_latest_turns` image-bearing
+        user turns with a compact text stub `[archived frame seq=N]` while preserving all text/timestamps.
+        """
+        if keep_recent_frames is not None:
+            frames_seen = 0
+            pruned = 0
+            for turn in reversed(self._turns):
+                turn_frames = turn.all_frames()
+                if not turn_frames:
+                    continue
+                if frames_seen < keep_recent_frames:
+                    frames_seen += len(turn_frames)
+                    continue
+                seqs = ",".join(str(f.seq) for f in turn_frames)
+                turn.frame = None
+                turn.extra_frames.clear()
+                stub = f"[archived frame seq={seqs}]"
+                if stub not in turn.text:
+                    turn.text = f"{turn.text}\n{stub}"
+                pruned += len(turn_frames)
+            if pruned:
+                self._prefix_epoch += 1
+            return pruned
+
+        limit = max(0, int(keep_latest_turns))
+        img_turns_seen = 0
         pruned = 0
         for turn in reversed(self._turns):
+            if turn.role != "user":
+                continue
             turn_frames = turn.all_frames()
             if not turn_frames:
                 continue
-            if frames_seen < keep_recent_frames:
-                frames_seen += len(turn_frames)
+            if img_turns_seen < limit:
+                img_turns_seen += 1
                 continue
             seqs = ",".join(str(f.seq) for f in turn_frames)
             turn.frame = None
             turn.extra_frames.clear()
-            if f"[archived img seq={seqs}]" not in turn.text:
-                turn.text = f"{turn.text}\n[archived img seq={seqs} in history.txt]"
+            stub = f"[archived frame seq={seqs}]"
+            if stub not in turn.text:
+                turn.text = f"{turn.text}\n{stub}"
             pruned += len(turn_frames)
         if pruned:
             self._prefix_epoch += 1

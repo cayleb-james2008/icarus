@@ -116,6 +116,7 @@ class ContextConfig:
     frame_retention_max_bytes: int = 1073741824  # 1 GiB
     frame_retention_max_age_hours: float = 0.0  # 0 = no age-based expiry
     frame_retention_min_keep: int = 64  # newest frames always retained
+    max_retained_images: int = 6  # newest image-bearing user turns kept inline in rolling context
 
 
 @dataclass
@@ -189,8 +190,8 @@ class TTSConfig:
 
 @dataclass
 class AgentConfig:
-    max_steps_per_task: int = 36
-    fast_burst_max_steps: int = 12  # Fast closed-loop steps before escalating to slow planner/verifier
+    max_steps_per_task: int = 300
+    fast_burst_max_steps: int = 24  # Fast closed-loop steps before escalating to slow planner/verifier
     reflect_mode: str = "smart"  # "smart" (skip slow only for pure non-GUI Q&A; ALWAYS verify GUI tasks) | "always"
     coord_space: str = "pixel"  # "pixel" (native WxH screenshot pixels) | "normalized" (0..1000)
     device_target: str = "auto"  # "auto" (macos/windows/linux host) | "macos" | "windows" | "linux" | "android" ("phone")

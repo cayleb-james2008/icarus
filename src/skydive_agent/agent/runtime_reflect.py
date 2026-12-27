@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import contextmanager
 from typing import Any, Awaitable, Iterator, TypeVar
 
@@ -9,6 +10,26 @@ T = TypeVar("T")
 
 SMART_REFLECT_MAX_TOKENS = 512
 MIN_REFLECT_MAX_TOKENS = 64
+
+_PROGRESS_DONE_RE = re.compile(
+    r"\b(started|in progress|level\s*1|round\s*1|opened|launched|loaded|ready to begin|now playing)\b",
+    re.I,
+)
+_ONGOING_GOAL_RE = re.compile(
+    r"\b(play|keep|watch|follow|track|match|hold|until|complete|finish|beat|win|solve|draw|monitor|continu|game|quiz|round|level|song|rhythm)\b",
+    re.I,
+)
+
+
+def is_premature_done(step: int, done_text: str, goal: str) -> bool:
+    """Return True if a fast `done` emission appears premature for an ongoing/multi-step task."""
+    if step <= 3:
+        return True
+    done_s = (done_text or "").strip()
+    goal_s = (goal or "").strip()
+    if done_s and _PROGRESS_DONE_RE.search(done_s) and _ONGOING_GOAL_RE.search(goal_s):
+        return True
+    return False
 
 
 def effective_reflect_max_tokens(reflect_mode: str, configured_max_tokens: int) -> int:
@@ -48,6 +69,7 @@ def should_trigger_slow_reflect(
     visual_diff_ratio: float | None = None,
     symbolic_constraint_update: bool = False,
     fast_emitted_done: bool = False,
+    premature_done: bool = False,
     verify_ok: bool | None = None,
     empty_stop: bool = False,
     fast_gave_up_noop: bool = False,
@@ -90,6 +112,8 @@ def should_trigger_slow_reflect(
         return True, "fast_noop"
     if empty_stop:
         return True, "empty_stop"
+    if fast_emitted_done and premature_done:
+        return True, "premature_done"
     if verify_ok is True:
         return False, "fast_verify_ok"
     if fast_emitted_done:
