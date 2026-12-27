@@ -1,0 +1,261 @@
+{
+  "run_id": "20261227T133654Z",
+  "phaseA_run_id": "20261227T124536Z",
+  "phaseB_run_id": "20261227T130633Z",
+  "mode": "live",
+  "ws_url": "ws://127.0.0.1:8790/v1/session",
+  "lang": "en",
+  "quick": false,
+  "auto_start": false,
+  "audio_kind": 3,
+  "fps": 10.0,
+  "max_seconds": 300.0,
+  "results": [
+    {
+      "task": "cups",
+      "prompt_chars": 622,
+      "score": 156,
+      "commands_executed": 8,
+      "frames_sent": 375,
+      "frames_skipped": 1020,
+      "audio_chunks": 4881,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 195.68,
+      "error": null
+    },
+    {
+      "task": "penguin",
+      "prompt_chars": 696,
+      "score": 39,
+      "commands_executed": 11,
+      "frames_sent": 480,
+      "frames_skipped": 752,
+      "audio_chunks": 4216,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 169.0,
+      "error": null
+    },
+    {
+      "task": "that",
+      "prompt_chars": 702,
+      "score": null,
+      "commands_executed": 7,
+      "frames_sent": 335,
+      "frames_skipped": 2112,
+      "audio_chunks": 7494,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 300.01,
+      "error": null
+    },
+    {
+      "task": "chorus",
+      "prompt_chars": 779,
+      "score": 0,
+      "commands_executed": 11,
+      "frames_sent": 196,
+      "frames_skipped": 1079,
+      "audio_chunks": 4961,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 198.75,
+      "error": null
+    },
+    {
+      "task": "foley",
+      "prompt_chars": 750,
+      "score": 0,
+      "commands_executed": 9,
+      "frames_sent": 1730,
+      "frames_skipped": 117,
+      "audio_chunks": 4249,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 170.29,
+      "error": null
+    },
+    {
+      "task": "stop",
+      "prompt_chars": 683,
+      "score": 20,
+      "commands_executed": 11,
+      "frames_sent": 162,
+      "frames_skipped": 854,
+      "audio_chunks": 3428,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 137.47,
+      "error": null
+    },
+    {
+      "task": "studio",
+      "prompt_chars": 755,
+      "score": null,
+      "commands_executed": 9,
+      "frames_sent": 300,
+      "frames_skipped": 1952,
+      "audio_chunks": 7494,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 300.04,
+      "error": null
+    },
+    {
+      "task": "courier",
+      "prompt_chars": 681,
+      "score": null,
+      "commands_executed": 30,
+      "frames_sent": 310,
+      "frames_skipped": 1934,
+      "audio_chunks": 7495,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 300.07,
+      "error": null
+    },
+    {
+      "task": "festival",
+      "prompt_chars": 813,
+      "score": null,
+      "commands_executed": 2,
+      "frames_sent": 1155,
+      "frames_skipped": 1033,
+      "audio_chunks": 7495,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 300.06,
+      "error": null
+    },
+    {
+      "task": "duet",
+      "prompt_chars": 744,
+      "score": 0,
+      "commands_executed": 11,
+      "frames_sent": 1100,
+      "frames_skipped": 225,
+      "audio_chunks": 3902,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 156.34,
+      "error": null
+    },
+    {
+      "task": "desk",
+      "prompt_chars": 812,
+      "score": null,
+      "commands_executed": 159,
+      "frames_sent": 416,
+      "frames_skipped": 1718,
+      "audio_chunks": 7491,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 300.01,
+      "error": null
+    },
+    {
+      "task": "mask",
+      "prompt_chars": 776,
+      "score": 0,
+      "commands_executed": 7,
+      "frames_sent": 1905,
+      "frames_skipped": 121,
+      "audio_chunks": 5108,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 204.56,
+      "error": null
+    },
+    {
+      "task": "robot",
+      "prompt_chars": 812,
+      "score": null,
+      "commands_executed": 11,
+      "frames_sent": 317,
+      "frames_skipped": 1771,
+      "audio_chunks": 7494,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 300.05,
+      "error": null
+    }
+  ],
+  "comparison": {
+    "tasks": {
+      "cups": {
+        "score": 156,
+        "skydive": 768,
+        "delta": -612
+      },
+      "penguin": {
+        "score": 39,
+        "skydive": 716,
+        "delta": -677
+      },
+      "that": {
+        "score": null,
+        "skydive": 994,
+        "delta": null
+      },
+      "chorus": {
+        "score": 0,
+        "skydive": 430,
+        "delta": -430
+      },
+      "foley": {
+        "score": 0,
+        "skydive": 938,
+        "delta": -938
+      },
+      "stop": {
+        "score": 20,
+        "skydive": 972,
+        "delta": -952
+      },
+      "studio": {
+        "score": null,
+        "skydive": 938,
+        "delta": null
+      },
+      "courier": {
+        "score": null,
+        "skydive": 1000,
+        "delta": null
+      },
+      "festival": {
+        "score": null,
+        "skydive": 982,
+        "delta": null
+      },
+      "duet": {
+        "score": 0,
+        "skydive": 754,
+        "delta": -754
+      },
+      "desk": {
+        "score": null,
+        "skydive": 989,
+        "delta": null
+      },
+      "mask": {
+        "score": 0,
+        "skydive": 799,
+        "delta": -799
+      },
+      "robot": {
+        "score": null,
+        "skydive": 311,
+        "delta": null
+      }
+    },
+    "completed": 7,
+    "total_tasks": 13,
+    "avg": 30.71,
+    "skydive_avg": 814.7,
+    "avg_delta": -783.99,
+    "beats": 0,
+    "ties": 0,
+    "losses": 7
+  }
+}
