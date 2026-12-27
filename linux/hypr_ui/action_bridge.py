@@ -50,6 +50,8 @@ class HyprActionBridge:
         self._approval_evt = threading.Event()
         self._approval_result = False
         self._awaiting_approval = False
+        self.last_latency_ms: float | None = None
+        self.last_tier: str = ""
 
     @property
     def mode(self) -> str:
@@ -83,9 +85,12 @@ class HyprActionBridge:
         if reflex is not None and reflex.hypr_args is not None and self.mode != "guide":
             ok, note = execute_hypr_reflex(reflex)
             if ok:
-                return f"Reflex: {note} ({(time.perf_counter() - t0) * 1000.0:.0f} ms)"
+                ms = (time.perf_counter() - t0) * 1000.0
+                self.last_latency_ms, self.last_tier = round(ms, 1), "reflex"
+                return f"Reflex: {note} ({ms:.0f} ms)"
         if reflex is not None and reflex.kind == "clear":
             self._on_overlay({"kind": "clear"})
+            self.last_latency_ms, self.last_tier = 0.0, "reflex"
             return "Cleared overlay (0 ms)"
         low = instruction.strip().lower()
         if not low.startswith(("click ", "point to ", "show me ")):
@@ -109,9 +114,11 @@ class HyprActionBridge:
             self._on_overlay({"kind": "cursor", "x": nx, "y": ny})
             self._on_overlay({"kind": "ripple", "x": nx, "y": ny})
             self._executor._input.click(px, py)
+            self.last_latency_ms, self.last_tier = round(ms, 1), "atspi"
             return f"AT-SPI click '{hit.name}' ({ms:.0f} ms)"
         self._on_overlay({"kind": "circle", "x": nx, "y": ny, "w": 0.04, "color": "cyan"})
         self._on_overlay({"kind": "label", "x": nx, "y": ny, "text": hit.name, "color": "cyan"})
+        self.last_latency_ms, self.last_tier = round(ms, 1), "atspi"
         return f"AT-SPI point '{hit.name}' ({ms:.0f} ms)"
 
     @staticmethod

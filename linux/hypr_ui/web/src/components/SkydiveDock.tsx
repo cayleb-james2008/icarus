@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Tooltip } from '@base-ui/react/tooltip';
-import { postToHost, type AgentPhase, type HostEvent, type SkydiveMode } from '@/lib/bridge';
+import { postToHost, type AgentPhase, type HostEvent, type SkydiveMode, type SpeedTier, type TelemetryData } from '@/lib/bridge';
 import { ApprovalCard } from './ApprovalCard';
 import { DockViews } from './DockViews';
 
@@ -27,7 +27,10 @@ export function SkydiveDock() {
   const [phase, setPhase] = useState<AgentPhase>(init.phase);
   const [statusLabel, setStatusLabel] = useState(init.statusLabel);
   const [mode, setMode] = useState<SkydiveMode>(init.mode);
+  const [speedTier, setSpeedTier] = useState<SpeedTier>(init.mode === 'guide' ? 'guide' : 'balanced');
+  const [telemetry, setTelemetry] = useState<TelemetryData>({});
   const [micOn, setMicOn] = useState(init.phase === 'listening');
+  const [desktopAudioOn, setDesktopAudioOn] = useState(false);
   const [ttsOn, setTtsOn] = useState(true);
   const [voice, setVoice] = useState('af_heart');
   const [text, setText] = useState('');
@@ -64,9 +67,21 @@ export function SkydiveDock() {
         setApproval(null);
       } else if (ev.type === 'mode' && ev.mode) {
         setMode(ev.mode);
+        if (ev.mode === 'guide') setSpeedTier('guide');
+      } else if (ev.type === 'speed_tier' && ev.tier) {
+        setSpeedTier(ev.tier);
+      } else if (ev.type === 'telemetry') {
+        if (ev.tier) setSpeedTier(ev.tier);
+        setTelemetry({
+          tier: ev.tier,
+          latencyMs: typeof ev.latencyMs === 'number' ? ev.latencyMs : undefined,
+          activeTier: ev.activeTier,
+        });
       } else if (ev.type === 'mic' && typeof ev.enabled === 'boolean') {
         setMicOn(ev.enabled);
         setPhase(ev.enabled ? 'listening' : 'idle');
+      } else if (ev.type === 'desktop_audio' && typeof ev.enabled === 'boolean') {
+        setDesktopAudioOn(ev.enabled);
       } else if (ev.type === 'tts' && typeof ev.enabled === 'boolean') {
         setTtsOn(ev.enabled);
       } else if (ev.type === 'voice' && ev.voice) {
@@ -91,7 +106,7 @@ export function SkydiveDock() {
     if (!el) return;
     const report = () => {
       const rect = el.getBoundingClientRect();
-      const extraH = menuOpen ? 264 : 0;
+      const extraH = menuOpen ? 360 : 0;
       postToHost({
         type: 'resize',
         w: Math.max(84, Math.ceil(rect.width) + 40),
@@ -121,6 +136,7 @@ export function SkydiveDock() {
     setStatusLabel('');
     setWhisper('');
     if (micOn) setMicOn(false);
+    if (desktopAudioOn) setDesktopAudioOn(false);
     postToHost({ type: 'stop' });
   };
 
@@ -131,10 +147,27 @@ export function SkydiveDock() {
     postToHost({ type: 'toggle_mic', enabled: next });
   };
 
+  const toggleDesktopAudio = () => {
+    const next = !desktopAudioOn;
+    setDesktopAudioOn(next);
+    postToHost({ type: 'toggle_desktop_audio', enabled: next });
+    showWhisper(next ? 'Desktop audio listening' : 'Desktop audio off', 2200);
+  };
+
   const changeMode = (next: SkydiveMode) => {
     setMode(next);
+    if (next === 'guide') setSpeedTier('guide');
+    else if (speedTier === 'guide') setSpeedTier('balanced');
     postToHost({ type: 'set_mode', mode: next });
     showWhisper(next === 'guide' ? 'Guide mode (read-only)' : next === 'ask' ? 'Ask before every action' : 'Drive mode', 2400);
+  };
+
+  const changeSpeedTier = (next: SpeedTier) => {
+    setSpeedTier(next);
+    if (next === 'guide') setMode('guide');
+    else if (mode === 'guide') setMode('smart');
+    postToHost({ type: 'set_speed_tier', tier: next });
+    showWhisper(`Speed tier: ${next}`, 2200);
   };
 
   const resolveApproval = (approved: boolean) => {
@@ -171,7 +204,10 @@ export function SkydiveDock() {
             phase={phase}
             statusLabel={statusLabel}
             mode={mode}
+            speedTier={speedTier}
+            telemetry={telemetry}
             ttsOn={ttsOn}
+            desktopAudioOn={desktopAudioOn}
             voice={voice}
             text={text}
             inputRef={inputRef}
@@ -180,7 +216,9 @@ export function SkydiveDock() {
             onStop={stop}
             onExpand={setExpanded}
             onToggleMic={toggleMic}
+            onToggleDesktopAudio={toggleDesktopAudio}
             onMode={changeMode}
+            onSpeedTier={changeSpeedTier}
             onClear={() => postToHost({ type: 'clear' })}
             onToggleTts={() => {
               const next = !ttsOn;

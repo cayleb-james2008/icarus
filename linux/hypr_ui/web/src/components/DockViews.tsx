@@ -4,7 +4,7 @@ import { Tooltip } from '@base-ui/react/tooltip';
 import { BorderTrail } from '@/components/ui/border-trail';
 import { TextShimmer } from '@/components/ui/text-shimmer';
 import { cn } from '@/lib/utils';
-import type { AgentPhase, SkydiveMode } from '@/lib/bridge';
+import type { AgentPhase, SkydiveMode, SpeedTier, TelemetryData } from '@/lib/bridge';
 import { SettingsMenu } from './SettingsMenu';
 import { SkydiveEmblem, VoiceWave } from './SkydiveIcon';
 
@@ -17,7 +17,10 @@ interface DockViewsProps {
   phase: AgentPhase;
   statusLabel: string;
   mode: SkydiveMode;
+  speedTier: SpeedTier;
+  telemetry: TelemetryData;
   ttsOn: boolean;
+  desktopAudioOn: boolean;
   voice: string;
   text: string;
   inputRef: React.RefObject<HTMLInputElement | null>;
@@ -26,7 +29,9 @@ interface DockViewsProps {
   onStop: () => void;
   onExpand: (v: boolean) => void;
   onToggleMic: () => void;
+  onToggleDesktopAudio: () => void;
   onMode: (m: SkydiveMode) => void;
+  onSpeedTier: (t: SpeedTier) => void;
   onClear: () => void;
   onToggleTts: () => void;
   onVoice: (v: string) => void;
@@ -55,7 +60,7 @@ export function DockViews(p: DockViewsProps) {
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0.7, scale: 0.96 }}
           transition={SPRING}
-          className="skydive-glass relative flex h-[48px] w-[412px] items-center gap-1.5 rounded-full pl-2 pr-2"
+          className="skydive-glass relative flex h-[48px] w-[460px] items-center gap-1.5 rounded-full pl-2 pr-2"
         >
           {p.isWorking && <BorderTrail className="bg-blue/80" size={44} />}
           <Tooltip.Root>
@@ -91,6 +96,21 @@ export function DockViews(p: DockViewsProps) {
             placeholder="Ask or tell Icarus…"
             className="h-full min-w-0 flex-1 bg-transparent px-1 text-[14px] text-ink placeholder:text-ink-3 outline-none"
           />
+
+          <span
+            aria-label="Speed tier telemetry"
+            className={cn(
+              'shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide tabular-nums',
+              p.speedTier === 'turbo'
+                ? 'border-dot-amber/30 bg-dot-amber/15 text-dot-amber'
+                : p.speedTier === 'guide'
+                  ? 'border-blue/30 bg-blue/15 text-blue'
+                  : 'border-white/10 bg-white/[0.06] text-ink-2'
+            )}
+          >
+            {p.speedTier === 'turbo' ? 'TURBO' : p.speedTier === 'guide' ? 'GUIDE' : 'BAL'}
+            {typeof p.telemetry.latencyMs === 'number' ? ` · ${Math.round(p.telemetry.latencyMs)}ms` : ''}
+          </span>
 
           {p.text.trim() ? (
             <button
@@ -130,11 +150,15 @@ export function DockViews(p: DockViewsProps) {
 
           <SettingsMenu
             mode={p.mode}
+            speedTier={p.speedTier}
             ttsEnabled={p.ttsOn}
+            desktopAudioEnabled={p.desktopAudioOn}
             voice={p.voice}
             onMode={p.onMode}
+            onSpeedTier={p.onSpeedTier}
             onClear={p.onClear}
             onToggleTts={p.onToggleTts}
+            onToggleDesktopAudio={p.onToggleDesktopAudio}
             onVoice={p.onVoice}
             onQuit={p.onQuit}
             open={p.menuOpen}

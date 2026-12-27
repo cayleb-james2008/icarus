@@ -1,69 +1,32 @@
 """Native GTK3 Layer-Shell click-through overlay renderer (lazy-mapped when active)."""
 from __future__ import annotations
 
-import math, time
-from dataclasses import dataclass, field
+import time
 from typing import Any
 
-import cairo, gi
+import cairo
+import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 from gi.repository import GLib, Gtk, GtkLayerShell  # noqa: E402
 
-_COLORS: dict[str, tuple[float, float, float]] = {
-    "cyan": (0.22, 0.74, 0.97),
-    "sky": (0.22, 0.74, 0.97),
-    "blue": (0.22, 0.74, 0.97),
-    "emerald": (0.20, 0.83, 0.60),
-    "mint": (0.20, 0.83, 0.60),
-    "amber": (0.98, 0.75, 0.14),
-    "gold": (0.98, 0.75, 0.14),
-    "rose": (0.97, 0.44, 0.44),
-    "red": (0.97, 0.44, 0.44),
-    "white": (0.95, 0.96, 0.97),
-}
+from overlay_shapes import (  # noqa: E402
+    Annotation,
+    ClickRipple,
+    CursorTrailPoint,
+    draw_annotation,
+    draw_cursor,
+    draw_cursor_trail,
+    draw_ripple,
+)
 
-
-def _rgb(name: str | None) -> tuple[float, float, float]:
-    s = (name or "cyan").strip().lower()
-    if s in _COLORS:
-        return _COLORS[s]
-    if s.startswith("#") and len(s) == 7:
-        try:
-            return (int(s[1:3], 16) / 255.0, int(s[3:5], 16) / 255.0, int(s[5:7], 16) / 255.0)
-        except ValueError:
-            pass
-    return _COLORS["cyan"]
-
-
-@dataclass
-class Annotation:
-    kind: str  # pen | marker | box | circle | label
-    points: list[tuple[float, float]] = field(default_factory=list)
-    x: float = 0.0
-    y: float = 0.0
-    w: float = 0.0
-    h: float = 0.0
-    text: str = ""
-    color: str = "cyan"
-    width: float = 3.0
-    created_at: float = field(default_factory=time.monotonic)
-    ttl_s: float = 8.0
-
-
-@dataclass
-class ClickRipple:
-    x: float
-    y: float
-    created_at: float = field(default_factory=time.monotonic)
-    duration_s: float = 0.5
-    color: str = "cyan"
+__all__ = ["Annotation", "ClickRipple", "CursorTrailPoint", "SkydiveOverlayWindow"]
 
 
 class SkydiveOverlayWindow(Gtk.Window):
-    """Fullscreen transparent click-through overlay with virtual cursor & ink."""
+    """Fullscreen transparent click-through overlay with virtual cursor, trail & shapes."""
 
     def __init__(self) -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL, title="Skydive Overlay")
@@ -94,6 +57,7 @@ class SkydiveOverlayWindow(Gtk.Window):
 
         self._annotations: list[Annotation] = []
         self._ripples: list[ClickRipple] = []
+        self._trail: list[CursorTrailPoint] = []
         self._cursor_visible = False
         self._cur_x = self._cur_y = self._tgt_x = self._tgt_y = 0.5
         self._cursor_last_ts = 0.0
@@ -127,7 +91,7 @@ class SkydiveOverlayWindow(Gtk.Window):
         self._area.queue_draw()
 
     def _hide_if_idle(self) -> bool:
-        if self._annotations or self._ripples or self._cursor_visible:
+        if self._annotations or self._ripples or self._trail or self._cursor_visible:
             return False
         if self._tick_id is not None:
             GLib.source_remove(self._tick_id)
@@ -142,15 +106,20 @@ class SkydiveOverlayWindow(Gtk.Window):
         self._tgt_y = max(0.0, min(1.0, float(ny)))
         if not self._cursor_visible:
             self._cur_x, self._cur_y = self._tgt_x, self._tgt_y
+            self._trail.clear()
         self._cursor_visible = True
         self._cursor_last_ts = time.monotonic()
         self._ensure_visible()
 
     def add_ripple(self, nx: float, ny: float, color: str = "cyan") -> None:
-        self._ripples.append(ClickRipple(x=max(0.0, min(1.0, float(nx))), y=max(0.0, min(1.0, float(ny))), color=color))
-        self.move_cursor(nx, ny)
+        cx = max(0.0, min(1.0, float(nx)))
+        cy = max(0.0, min(1.0, float(ny)))
+        self._ripples.append(ClickRipple(x=cx, y=cy, color=color))
+        self.move_cursor(cx, cy)
 
     def add_annotation(self, ann: Annotation) -> None:
+        if ann.kind == "caption":
+            self._annotations = [a for a in self._annotations if a.kind != "caption"]
         self._annotations.append(ann)
         if len(self._annotations) > 80:
             self._annotations = self._annotations[-80:]
@@ -159,25 +128,30 @@ class SkydiveOverlayWindow(Gtk.Window):
     def clear_all(self) -> None:
         self._annotations.clear()
         self._ripples.clear()
+        self._trail.clear()
         self._cursor_visible = False
         self._area.queue_draw()
         self._hide_if_idle()
 
     def _tick(self) -> bool:
         now = time.monotonic()
-        dirty = bool(self._ripples or self._annotations)
+        dirty = bool(self._ripples or self._annotations or self._trail)
         if self._cursor_visible:
             dx, dy = self._tgt_x - self._cur_x, self._tgt_y - self._cur_y
             if abs(dx) > 0.0002 or abs(dy) > 0.0002:
                 self._cur_x += dx * 0.34
                 self._cur_y += dy * 0.34
+                self._trail.append(CursorTrailPoint(x=self._cur_x, y=self._cur_y, ts=now))
+                if len(self._trail) > 22:
+                    self._trail = self._trail[-22:]
                 dirty = True
             if now - self._cursor_last_ts > 10.0:
                 self._cursor_visible = False
                 dirty = True
         self._annotations = [a for a in self._annotations if (now - a.created_at) < a.ttl_s]
         self._ripples = [r for r in self._ripples if (now - r.created_at) < r.duration_s]
-        if not (self._annotations or self._ripples or self._cursor_visible):
+        self._trail = [t for t in self._trail if (now - t.ts) < 0.45]
+        if not (self._annotations or self._ripples or self._trail or self._cursor_visible):
             self._tick_id = None
             if self._visible:
                 self._visible = False
@@ -195,104 +169,20 @@ class SkydiveOverlayWindow(Gtk.Window):
         cr.set_operator(cairo.OPERATOR_OVER)
         now = time.monotonic()
 
+        # Draw spotlights first so other highlights pop above the vignette.
         for a in self._annotations:
-            alpha = min(1.0, max(0.0, (a.ttl_s - (now - a.created_at)) / 1.2))
-            self._draw_annotation(cr, a, w, h, alpha)
-
+            if a.kind == "spotlight":
+                draw_annotation(cr, a, w, h, now)
+        for a in self._annotations:
+            if a.kind not in ("spotlight", "caption"):
+                draw_annotation(cr, a, w, h, now)
         for r in self._ripples:
-            p = (now - r.created_at) / r.duration_s
-            col = _rgb(r.color)
-            cr.set_source_rgba(col[0], col[1], col[2], (1.0 - p) * 0.72)
-            cr.set_line_width(2.2 * (1.0 - p * 0.45))
-            cr.arc(r.x * w, r.y * h, 7.0 + p * 36.0, 0, math.tau)
-            cr.stroke()
-
+            draw_ripple(cr, r, w, h, now)
+        if self._trail:
+            draw_cursor_trail(cr, self._trail, w, h, now)
         if self._cursor_visible:
-            self._draw_cursor(cr, self._cur_x * w, self._cur_y * h)
+            draw_cursor(cr, self._cur_x * w, self._cur_y * h)
+        for a in self._annotations:
+            if a.kind == "caption":
+                draw_annotation(cr, a, w, h, now)
         return False
-
-    def _draw_annotation(self, cr: cairo.Context, a: Annotation, w: int, h: int, alpha: float) -> None:
-        r, g, b = _rgb(a.color)
-        if a.kind in ("pen", "marker") and len(a.points) >= 2:
-            cr.set_line_cap(cairo.LINE_CAP_ROUND)
-            cr.set_line_join(cairo.LINE_JOIN_ROUND)
-            cr.set_line_width(a.width * (3.5 if a.kind == "marker" else 1.0))
-            cr.set_source_rgba(r, g, b, (0.32 if a.kind == "marker" else 0.92) * alpha)
-            cr.move_to(a.points[0][0] * w, a.points[0][1] * h)
-            for px, py in a.points[1:]:
-                cr.line_to(px * w, py * h)
-            cr.stroke()
-        elif a.kind == "box":
-            bx, by, bw, bh = a.x * w, a.y * h, max(28.0, a.w * w), max(28.0, a.h * h)
-            self._round_rect(cr, bx, by, bw, bh, 12.0)
-            cr.set_source_rgba(r, g, b, 0.10 * alpha)
-            cr.fill_preserve()
-            cr.set_source_rgba(r, g, b, 0.92 * alpha)
-            cr.set_line_width(2.0)
-            cr.stroke()
-        elif a.kind == "circle":
-            rad = max(20.0, a.w * min(w, h))
-            cr.set_source_rgba(r, g, b, 0.10 * alpha)
-            cr.arc(a.x * w, a.y * h, rad, 0, math.tau)
-            cr.fill_preserve()
-            cr.set_source_rgba(r, g, b, 0.92 * alpha)
-            cr.set_line_width(2.2)
-            cr.stroke()
-        elif a.kind == "label" and a.text:
-            lx, ly = a.x * w, a.y * h
-            cr.select_font_face("Geist", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
-            cr.set_font_size(13.0)
-            ext = cr.text_extents(a.text)
-            pad_x, pad_y = 12.0, 6.0
-            bw, bh = ext.width + pad_x * 2, ext.height + pad_y * 2
-            bx = max(12.0, min(w - bw - 12.0, lx - bw / 2.0))
-            by = max(12.0, min(h - bh - 12.0, ly - bh - 10.0))
-            self._round_rect(cr, bx, by, bw, bh, bh / 2.0)
-            cr.set_source_rgba(0.06, 0.07, 0.09, 0.90 * alpha)
-            cr.fill_preserve()
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * alpha)
-            cr.set_line_width(1.0)
-            cr.stroke()
-            cr.set_source_rgba(0.95, 0.96, 0.97, alpha)
-            cr.move_to(bx + pad_x, by + pad_y + ext.height - 1.5)
-            cr.show_text(a.text)
-
-    def _draw_cursor(self, cr: cairo.Context, x: float, y: float) -> None:
-        cr.save()
-        cr.translate(x, y)
-        # Subtle shadow
-        cr.set_source_rgba(0, 0, 0, 0.35)
-        cr.move_to(1.5, 2.0)
-        cr.line_to(1.5, 22.0)
-        cr.line_to(7.0, 17.5)
-        cr.line_to(11.5, 25.5)
-        cr.line_to(14.5, 24.0)
-        cr.line_to(10.0, 16.0)
-        cr.line_to(17.0, 15.5)
-        cr.close_path()
-        cr.fill()
-        # Sleek crisp Skydive arrow tip at (0, 0)
-        cr.move_to(0, 0)
-        cr.line_to(0, 20)
-        cr.line_to(5.5, 15.5)
-        cr.line_to(10, 23.5)
-        cr.line_to(13, 22)
-        cr.line_to(8.5, 14)
-        cr.line_to(15.5, 13.5)
-        cr.close_path()
-        cr.set_source_rgba(0.95, 0.96, 0.97, 0.98)
-        cr.fill_preserve()
-        cr.set_source_rgba(0.06, 0.07, 0.09, 0.95)
-        cr.set_line_width(1.4)
-        cr.stroke()
-        cr.restore()
-
-    @staticmethod
-    def _round_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
-        r = min(r, w / 2.0, h / 2.0)
-        cr.new_sub_path()
-        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
-        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
-        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
-        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
-        cr.close_path()
