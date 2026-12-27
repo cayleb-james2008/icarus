@@ -164,13 +164,15 @@ def test_image_token_calibration_and_maybe_block_evict_uses_reported_prompt_toke
     # Report real prompt tokens well below 85% of input_budget (14000 * 0.85 = 11900)
     mem.record_usage({"prompt_tokens": 5000})
 
+    # After reporting prompt_tokens=5000, appending 40 large image turns MUST trigger eviction
+    # once reported_est = last_reported + tokens_added_since_report crosses 85% of input_budget.
     evicted_any = False
     for i in range(40):
         evicted_any |= mem.append_user("x" * 1600, frame=_frame(i + 1), tag=f"u{i}")
         mem.append_assistant("ok", tag=f"a{i}")
-    assert evicted_any is False
+    assert evicted_any is True
 
-    # Once real prompt_tokens crosses 85% of input_budget, eviction fires normally.
+    # Reporting real prompt_tokens above 85% of input_budget also triggers eviction immediately.
     mem.record_usage({"prompt_tokens": 13000})
     assert mem.append_user("x" * 1600, frame=_frame(99), tag="u_final") is True
 
