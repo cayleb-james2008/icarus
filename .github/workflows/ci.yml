@@ -161,7 +161,7 @@ jobs:
           "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" >/dev/null
 
       - name: Cache sherpa-onnx Android AAR
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/sherpa-onnx-aar
           key: sherpa-onnx-aar-v2.0.4
