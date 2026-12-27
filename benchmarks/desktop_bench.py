@@ -113,10 +113,11 @@ def _probe_grounder_endpoint(name: str, base_url: str, jpeg: bytes, label: str, 
 def _probe_d1_systemone(base_url: str, jpeg: bytes, label: str, box: tuple[int, int, int, int]) -> dict[str, Any]:
     if not _http_ok(f"{base_url}/health", timeout=0.6):
         return {"status": "skipped", "reason": f"d1-2B not healthy at {base_url}"}
+    img_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
     payload = {
-        "model": "default", "image": base64.b64encode(jpeg).decode("ascii"),
-        "state": f"click the {label} button", "type": "box",
-        "questions": [{"id": "q_box", "type": "box", "question": f"Locate the '{label}' button."}],
+        "state": None,
+        "images": [img_url],
+        "questions": {"tgt": {"type": "box", "instructions": f"Where is the {label} button?"}},
     }
     req = urllib.request.Request(f"{base_url}/v1/systemone", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
     t0 = time.perf_counter()
@@ -124,19 +125,21 @@ def _probe_d1_systemone(base_url: str, jpeg: bytes, label: str, box: tuple[int, 
         with urllib.request.urlopen(req, timeout=8.0) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        ans = (body.get("answers") or body.get("q_box") or body)
-        b = ans.get("q_box", ans) if isinstance(ans, dict) else {}
-        bx = b.get("box") or b.get("coords") or b
-        if isinstance(bx, dict) and {"x1", "y1", "x2", "y2"}.issubset(bx):
-            cx, cy = (float(bx["x1"]) + float(bx["x2"])) * 0.5, (float(bx["y1"]) + float(bx["y2"])) * 0.5
+        entry = (body.get("answers") or {}).get("tgt") or {}
+        bx = entry.get("box") if isinstance(entry, dict) else None
+        if isinstance(bx, dict) and {"left", "right", "top", "bottom"}.issubset(bx):
+            cx = max(0.0, min(1.0, (float(bx["left"]) + float(bx["right"])) * 0.5))
+            cy = max(0.0, min(1.0, (float(bx["top"]) + float(bx["bottom"])) * 0.5))
         elif isinstance(bx, (list, tuple)) and len(bx) >= 4:
             cx, cy = (float(bx[0]) + float(bx[2])) * 0.5, (float(bx[1]) + float(bx[3])) * 0.5
+            cx = cx / 1000.0 if cx > 1.0 else cx
+            cy = cy / 1000.0 if cy > 1.0 else cy
         else:
             return {"status": "fail", "latency_ms": latency_ms, "raw": str(body)[:120]}
-        px = int(round((cx if cx > 1.0 else cx * 1000.0) / 1000.0 * 960))
-        py = int(round((cy if cy > 1.0 else cy * 1000.0) / 1000.0 * 540))
+        px = int(round(cx * 960.0))
+        py = int(round(cy * 540.0))
         hit = (box[0] <= px <= box[2]) and (box[1] <= py <= box[3])
-        return {"status": "ok" if hit else "miss", "hit": hit, "xy": [px, py], "box": list(box), "latency_ms": latency_ms}
+        return {"status": "ok" if hit else "miss", "hit": hit, "xy": [px, py], "box": list(box), "found": float(entry.get("found") or 0.0), "latency_ms": latency_ms}
     except Exception as exc:
         return {"status": "error", "error": str(exc)}
 
