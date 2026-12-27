@@ -197,7 +197,7 @@ def test_reflex_bridge_all_commands() -> None:
     mask = np.zeros((40, 40), dtype=np.uint8)
     mask[15:25, 18:22] = 1
     h, ok, _, actions = bridge.dispatch("draw_path", {"obstacle_mask": mask, "start": (5, 20), "goal": (35, 20)})
-    assert h and ok and len(actions) >= 2
+    assert h and ok and len(actions) >= 1 and actions[0].startswith(("stroke ", "drag "))
 
     h, ok, _, _ = bridge.dispatch("audio_match", {"name": "motif", "contour_or_pcm": [60, 64, 67]})
     assert h and ok
