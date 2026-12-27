@@ -259,7 +259,7 @@ class ReflexBridge:
         if not act: return ReflexBridgeResult(True, False, "auto_repeat requires action")
         self._stop_auto_repeat()
         if self.audio_reflex is not None and hasattr(self.audio_reflex, "start_auto_repeat"):
-            self.audio_reflex.start_auto_repeat(lambda _i, _t, _act=act: self._emit_fast(_act), interval_ms=ms, pause_s_on_stop=2.5)
+            self.audio_reflex.start_auto_repeat(lambda _i, _t, _act=act: self._emit_fast(_act), interval_ms=ms, pause_s_on_stop=3.5)
         else:
             self._repeat_stop.clear()
             def _loop() -> None:

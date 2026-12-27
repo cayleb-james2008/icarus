@@ -174,7 +174,7 @@ class AudioReflexEngine:
                 if res.intent.value != rule.intent or (rule.intent == "direct_stop" and not res.should_cancel): continue
                 if (rule.addressee is not None and (res.addressee or "").lower() != rule.addressee) or (now_t - rule.last_fire_t) < rule.cooldown_s: continue
                 rule.last_fire_t = now_t
-                if rule.intent == "direct_stop" and self.auto_repeat_active: self.pause_auto_repeat(self._pause_s_on_stop)
+                if rule.intent == "direct_stop": self.pause_auto_repeat(max(3.5, self._pause_s_on_stop))
                 fired.append((rule.rule_id, rule.action))
         if self.on_audio_watch_fire is not None:
             for rid, action in fired: self.on_audio_watch_fire(rid, action, transcript)

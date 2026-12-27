@@ -79,6 +79,12 @@ _AUTO_REPEAT_RE = re.compile(
     r"\b(?:repeatedly\s+(?:press|hit|tap)|keep\s+(?:pressing|tapping|hitting)|spam\s+(?:the\s+)?(?:key|button)|every\s+\d+\s*ms)\b",
     re.IGNORECASE,
 )
+_REPEAT_KEY_ALT = r"enter|return|space|tab|[a-z0-9]"
+_REPEAT_KEY_PATTERNS = (
+    re.compile(rf"\b(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_REPEAT_KEY_ALT})\s+repeatedly\b", re.IGNORECASE),
+    re.compile(rf"\bkeep\s+(?:pressing|tapping|hitting)\s+(?:the\s+)?(?P<key>{_REPEAT_KEY_ALT})\b", re.IGNORECASE),
+    re.compile(rf"\brepeatedly\s+(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_REPEAT_KEY_ALT})\b", re.IGNORECASE),
+)
 
 _STOP_KEY_ALIASES = {"return": "enter", "esc": "escape"}
 
@@ -86,6 +92,15 @@ _STOP_KEY_ALIASES = {"return": "enter", "esc": "escape"}
 def _normalize_key(raw: str) -> str:
     low = (raw or "").strip().lower()
     return _STOP_KEY_ALIASES.get(low, low)
+
+
+def _extract_repeat_key(goal: str) -> str | None:
+    text = goal or ""
+    for pattern in _REPEAT_KEY_PATTERNS:
+        m = pattern.search(text)
+        if m:
+            return _normalize_key(m.group("key"))
+    return None
 
 
 def _extract_persona_name(goal: str) -> str | None:
@@ -121,10 +136,11 @@ def bind_goal_capabilities(
     """Inspect a general natural-language goal, auto-arm safe reflexes, and pin capability hints."""
     text = (goal or "").strip()
     armed: list[str] = []
+    deferred: list[str] = []
     hints: list[str] = []
     constraints: list[str] = []
     if not text:
-        return {"armed": armed, "hints": hints, "constraints": constraints}
+        return {"armed": armed, "deferred": deferred, "hints": hints, "constraints": constraints}
 
     wm = working_memory if working_memory is not None else getattr(reflex_bridge, "working_memory", None)
     persona = _extract_persona_name(text)
@@ -149,6 +165,13 @@ def bind_goal_capabilities(
             if getattr(res, "ok", False):
                 armed.append(cmd_line)
                 print(f"[REFLEX ARMED] {cmd_line}", flush=True)
+        repeat_key = _extract_repeat_key(text)
+        if repeat_key and repeat_key != key:
+            deferred.append(f'auto_repeat action="press {repeat_key}" interval_ms=340')
+            constraints.append(
+                f"Tier 0.5 auto_repeat presses {repeat_key} automatically and watch_audio stops automatically; "
+                "emit wait 800 to observe and let reflexes run unless clicking a button."
+            )
 
     if _HOLD_FOLLOW_RE.search(text):
         hints.append("Reflex hold-drag: hold_track x=X y=Y  (release with: track_stop)")
@@ -177,4 +200,4 @@ def bind_goal_capabilities(
         for h in hints:
             wm.add_constraint(h)
 
-    return {"armed": armed, "hints": hints, "constraints": constraints}
+    return {"armed": armed, "deferred": deferred, "hints": hints, "constraints": constraints}

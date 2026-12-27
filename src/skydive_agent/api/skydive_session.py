@@ -697,9 +697,12 @@ class SkydiveAppSession:
 
     def _handle_audio_watch_fire(self, rule_id: str, action: str, text: str) -> None:
         print(f"[REFLEX AUDIO_WATCH] rule={rule_id} action={action!r} text={text!r}", flush=True)
-        self.dispatch_fast_action(action)
-        self._audio_stop_guard_until = time.monotonic() + 1.8
+        audio_reflex = getattr(self.runtime, "audio_reflex", None)
+        if audio_reflex is not None and hasattr(audio_reflex, "pause_auto_repeat"):
+            audio_reflex.pause_auto_repeat(3.5)
+        self._audio_stop_guard_until = time.monotonic() + 2.5
         self._audio_stop_action = action.strip().lower()
+        self.dispatch_fast_action(action)
         self.runtime.push_live_stream_update(
             speech=(
                 f"Live reflex ALREADY FIRED `{action}` for direct stop ({text!r}) "
@@ -711,6 +714,8 @@ class SkydiveAppSession:
         """Thread-safe direct Tier 0.5 WS command dispatch (zero VLM round-trip)."""
         clean = (line or "").strip()
         if not clean:
+            return
+        if time.monotonic() < getattr(self, "_audio_stop_guard_until", 0.0) and clean.lower() != getattr(self, "_audio_stop_action", ""):
             return
         cmd_id = self.next_cmd_id()
         item: dict[str, Any] = {
