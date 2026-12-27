@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Iterator, TypeVar
 
 T = TypeVar("T")
 
-SMART_REFLECT_MAX_TOKENS = 512
+SMART_REFLECT_MAX_TOKENS = 768
 MIN_REFLECT_MAX_TOKENS = 64
 
 _PROGRESS_DONE_RE = re.compile(

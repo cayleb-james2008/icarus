@@ -330,10 +330,11 @@ class PostActionReflector:
                     next_action_plan="Inspect the latest live screenshot directly and execute the immediate next action now.",
                 )
             else:
+                # Truncated or malformed JSON during an active task must NOT silently kill the task!
                 decision = ReflectionDecision(
                     task_completed=False,
-                    should_continue=False,
-                    next_action_plan=f"invalid reflection JSON: {exc}",
+                    should_continue=True,
+                    next_action_plan="Inspect the latest live screenshot and continue executing the next concrete step toward the goal.",
                 )
 
         # Append the reflection JSON reply verbatim so the next fast-action call reuses 100% of this KV cache!

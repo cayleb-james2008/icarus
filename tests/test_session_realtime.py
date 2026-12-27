@@ -66,8 +66,8 @@ def test_smart_reflect_token_guard_caps_and_restores() -> None:
 
     cfg = SimpleNamespace(reflect_max_tokens=6144)
     with smart_reflect_token_guard(cfg, "smart") as capped:
-        assert capped == 512
-        assert cfg.reflect_max_tokens == 512
+        assert capped == SMART_REFLECT_MAX_TOKENS
+        assert cfg.reflect_max_tokens == SMART_REFLECT_MAX_TOKENS
     assert cfg.reflect_max_tokens == 6144
 
 
