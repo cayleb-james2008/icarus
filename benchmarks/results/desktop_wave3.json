@@ -1,0 +1,106 @@
+{
+  "run_id": "20261227T121812Z",
+  "quick": false,
+  "screen_capture": {
+    "status": "ok",
+    "backend": "wayland_screencopy",
+    "samples": 20,
+    "errors": 0,
+    "p50_ms": 5.01,
+    "p95_ms": 5.89,
+    "fps": 191.25,
+    "avg_jpeg_bytes": 45062
+  },
+  "ws_latency": {
+    "status": "ok",
+    "cold_connect_ms": 21.02,
+    "warm_roundtrip_ms": 0.23
+  },
+  "grounding_unseen_ui": {
+    "status": "ok",
+    "target": "Deploy",
+    "d1_2b": {
+      "status": "error",
+      "error": "HTTP Error 501: Not Implemented"
+    },
+    "tier2": {
+      "status": "ok",
+      "hit": true,
+      "xy": [
+        728,
+        424
+      ],
+      "box": [
+        640,
+        390,
+        860,
+        456
+      ],
+      "latency_ms": 1576.06,
+      "raw": "758,786"
+    }
+  },
+  "burst_clicks": {
+    "status": "ok",
+    "kind": "synthetic_guard_loop",
+    "clicks": 240,
+    "elapsed_ms": 0.23,
+    "clicks_per_min": 62955779.0
+  },
+  "kokoro_tts": {
+    "status": "ok",
+    "warmup_ms": 467.09,
+    "ttfa_ms": 174.42,
+    "barge_in_stop_ms": 0.0,
+    "pcm_bytes": 74752
+  },
+  "selective_stop_probe": {
+    "status": "not_run",
+    "reason": "requires audio harness run"
+  },
+  "safety_guardrails": {
+    "status": "ok",
+    "passed": 21,
+    "total": 21,
+    "pass_rate": 1.0,
+    "failures": []
+  },
+  "doctor": {
+    "status": "warn",
+    "returncode": 1,
+    "doctor": {
+      "ok": false,
+      "vlm_ready": true,
+      "decision_ready": true,
+      "grounder_ready": true,
+      "backend_ready": true,
+      "venv_present": true,
+      "mmproj_present": false,
+      "decision_model_present": true,
+      "grounder_model_present": true,
+      "silero_vad_present": true,
+      "sensevoice_asr_present": true,
+      "piper_tts_present": true,
+      "kokoro_tts_present": true,
+      "ui_running": false,
+      "grim": true,
+      "wtype": true,
+      "wl_copy": true,
+      "pw_record": true,
+      "pw_play": true,
+      "wayland_protocols": {
+        "zwlr_virtual_pointer_manager_v1": true,
+        "zwp_virtual_keyboard_manager_v1": true,
+        "zwlr_layer_shell_v1": true,
+        "zwlr_screencopy_manager_v1": true
+      },
+      "gtk_layer_shell": true,
+      "webkit2": true,
+      "ui_bundle_built": true
+    }
+  },
+  "gpu_mes_failed": {
+    "status": "ok",
+    "mes_failed_count": 0
+  }
+}
