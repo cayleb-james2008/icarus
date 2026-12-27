@@ -131,10 +131,18 @@ class SkydiveRunner:
         def on_approval(reason: str) -> None:
             GLib.idle_add(lambda: (self._dock.send_event({"type": "approval", "reason": reason}), False)[1] if self._dock else False)
 
+        def on_telemetry(data: dict[str, Any]) -> None:
+            def _push() -> bool:
+                if self._dock is not None:
+                    self._dock.send_event({"type": "telemetry", **data})
+                return False
+            GLib.idle_add(_push)
+
         bridge = HyprActionBridge(on_state=on_state, on_overlay=on_overlay, on_approval=on_approval, safety_mode=self._init_mode)
         self._client = SkydiveSessionClient(
             ws_url=self._ws_url, on_state=on_state, on_overlay=on_overlay,
             on_approval=on_approval, bridge=bridge, safety_mode=self._init_mode,
+            on_telemetry=on_telemetry,
         )
         self._dock = SkydiveDockWindow(
             ui_url=self._ui_url,
@@ -147,6 +155,8 @@ class SkydiveRunner:
             on_toggle_tts=self._client.set_tts_enabled,
             on_set_voice=self._client.set_voice,
             on_quit=self._handle_ui_quit,
+            on_toggle_desktop_audio=self._client.toggle_desktop_audio,
+            on_set_speed_tier=self._client.set_speed_tier,
         )
         self._dock.send_event({"type": "mode", "mode": self._init_mode})
         self._dock.send_event({"type": "voice", "voice": self._client._tts.voice})
@@ -159,7 +169,7 @@ class SkydiveRunner:
     def _poll_vlm_ready(self) -> None:
         if _http_ok(VLM_HEALTH_URL):
             return
-        GLib.idle_add(lambda: (self._dock and self._dock.send_event({"type": "state", "phase": "thinking", "label": "Starting Qwen4…"}), False)[1])
+        GLib.idle_add(lambda: (self._dock and self._dock.send_event({"type": "state", "phase": "thinking", "label": "Starting Holo4…"}), False)[1])
         for _ in range(90):
             if self._stop_evt.is_set():
                 return
@@ -177,15 +187,22 @@ class SkydiveRunner:
             self._overlay.add_ripple(ev["x"], ev["y"], ev.get("color", "cyan"))
         elif kind == "clear":
             self._overlay.clear_all()
-        elif kind in ("label", "box", "circle", "pen", "marker"):
-            self._overlay.add_annotation(
-                Annotation(
-                    kind=kind, x=float(ev.get("x", 0.0)), y=float(ev.get("y", 0.0)),
-                    w=float(ev.get("w", 0.0)), h=float(ev.get("h", 0.0)),
-                    text=str(ev.get("text", "")), color=str(ev.get("color", "cyan")),
-                    points=ev.get("points") or [],
-                )
-            )
+        elif kind in ("label", "box", "circle", "ellipse", "arrow", "spotlight", "badge", "pen", "marker", "caption"):
+            kwargs: dict[str, Any] = {
+                "kind": kind, "x": float(ev.get("x", 0.0)), "y": float(ev.get("y", 0.0)),
+                "w": float(ev.get("w", 0.0)), "h": float(ev.get("h", 0.0)),
+                "text": str(ev.get("text", "")), "color": str(ev.get("color", "cyan")),
+                "points": ev.get("points") or [],
+            }
+            if ev.get("angle") is not None:
+                kwargs["angle"] = float(ev["angle"])
+            if ev.get("number") is not None:
+                kwargs["number"] = ev["number"]
+            if ev.get("width") is not None:
+                kwargs["width"] = float(ev["width"])
+            if ev.get("ttl_s") is not None:
+                kwargs["ttl_s"] = float(ev["ttl_s"])
+            self._overlay.add_annotation(Annotation(**kwargs))
 
     def _handle_stop(self) -> None:
         if self._client:

@@ -29,6 +29,8 @@ class SkydiveDockWindow(Gtk.Window):
         on_toggle_tts: Callable[[bool], None],
         on_set_voice: Callable[[str], None],
         on_quit: Callable[[], None],
+        on_toggle_desktop_audio: Callable[[bool], None] | None = None,
+        on_set_speed_tier: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL, title="Skydive")
         self.set_decorated(False)
@@ -60,6 +62,8 @@ class SkydiveDockWindow(Gtk.Window):
             "toggle_tts": on_toggle_tts,
             "set_voice": on_set_voice,
             "quit": on_quit,
+            "toggle_desktop_audio": on_toggle_desktop_audio,
+            "set_speed_tier": on_set_speed_tier,
         }
 
         ucm = WebKit2.UserContentManager()
@@ -120,6 +124,12 @@ class SkydiveDockWindow(Gtk.Window):
             self._callbacks["toggle_tts"](bool(msg.get("enabled", True)))
         elif mtype == "set_voice":
             self._callbacks["set_voice"](str(msg.get("voice", "af_heart")))
+        elif mtype == "toggle_desktop_audio":
+            if cb := self._callbacks.get("toggle_desktop_audio"):
+                cb(bool(msg.get("enabled", False)))
+        elif mtype == "set_speed_tier":
+            if cb := self._callbacks.get("set_speed_tier"):
+                cb(str(msg.get("tier", "balanced")))
         elif mtype == "quit":
             self._callbacks["quit"]()
 
