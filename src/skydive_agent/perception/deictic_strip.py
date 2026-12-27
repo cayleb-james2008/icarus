@@ -12,7 +12,7 @@ from ..types import ScreenFrame
 _THUMB_SIZE = (64, 36)
 _DEFAULT_PRE_S = 4.0
 _DEFAULT_POST_S = 0.25
-_DEFAULT_MAX_FRAMES = 4
+_DEFAULT_MAX_FRAMES = 3
 _DEFAULT_DEDUP_MAD = 4.0
 
 
@@ -78,10 +78,17 @@ def stamp_timestamp_badge(
     *,
     is_onset: bool = False,
     jpeg_quality: int = 85,
+    max_edge: int | None = None,
 ) -> ScreenFrame:
     """Return a copy of `frame` with a high-contrast top-left timestamp badge stamped onto its JPEG."""
     with Image.open(io.BytesIO(frame.jpeg_bytes)) as raw:
         img = raw.convert("RGB")
+    if max_edge is not None and max_edge > 0 and max(img.width, img.height) > max_edge:
+        scale = max_edge / float(max(img.width, img.height))
+        img = img.resize(
+            (max(1, int(round(img.width * scale))), max(1, int(round(img.height * scale)))),
+            Image.Resampling.LANCZOS,
+        )
     draw = ImageDraw.Draw(img)
     font = _load_badge_font(img.height)
     pad_x, pad_y = 8, 5
@@ -195,7 +202,13 @@ def build_deictic_strip(
         frame = entry.frame
         if isinstance(frame, ScreenFrame) and frame.jpeg_bytes:
             try:
-                stamped = stamp_timestamp_badge(frame, label, is_onset=is_onset)
+                stamped = stamp_timestamp_badge(
+                    frame,
+                    label,
+                    is_onset=is_onset,
+                    jpeg_quality=85 if is_onset else 75,
+                    max_edge=None if is_onset else 640,
+                )
             except Exception:
                 stamped = frame
             out.append((stamped, label))

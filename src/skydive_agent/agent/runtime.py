@@ -166,6 +166,7 @@ class SkyDiveRuntime:
         self._deictic_context_frames: list[tuple[ScreenFrame, str]] = []
         self._live_stream_event = asyncio.Event()
         self._live_speech_event = asyncio.Event()
+        self._deferred_reflexes: list[str] = []
 
     @property
     def session_id(self) -> str:
@@ -640,6 +641,7 @@ class SkyDiveRuntime:
             await asyncio.gather(task, return_exceptions=True)
         self._active_task = None
         self._current_goal = None
+        self._deferred_reflexes.clear()
         if reason in ("user_esc", "user_stop") or reason.startswith("nack:"):
             self._active_watch_items.clear()
         self._state = "idle"
@@ -692,9 +694,11 @@ class SkyDiveRuntime:
         self._live_speech_event.clear()
         if hasattr(self.reflex_bridge, "clear_all"):
             self.reflex_bridge.clear_all()
+        self._deferred_reflexes.clear()
         try:
             from .capability_binder import bind_goal_capabilities
-            bind_goal_capabilities(goal, reflex_bridge=self.reflex_bridge, working_memory=self.working_memory)
+            bound = bind_goal_capabilities(goal, reflex_bridge=self.reflex_bridge, working_memory=self.working_memory)
+            self._deferred_reflexes = list((bound or {}).get("deferred") or [])
         except ImportError:
             pass
         self._current_goal = goal
@@ -1341,6 +1345,8 @@ class SkyDiveRuntime:
                 cmd_queue: asyncio.Queue[ActionCommand | None] = asyncio.Queue()
 
                 async def executor_worker() -> None:
+                    nonlocal pre_exec_frame
+                    pre_exec_captured = False
                     while True:
                         cmd = await cmd_queue.get()
                         if cmd is None:
@@ -1430,12 +1436,16 @@ class SkyDiveRuntime:
                                     continue
                             res = ActionResult(command=cmd, ok=False, error="click_label_ungrounded", elapsed_ms=0.0)
                         else:
+                            if not pre_exec_captured:
+                                pre_exec_frame = self._latest_frame
+                                pre_exec_captured = True
                             res = await self.executor.execute(cmd, self._latest_frame)
                         step_results.append(res)
                         await self._emit("action.result", step=step, **res.to_dict())
                         if cmd.verb == "say" and str(cmd.args.get("text", "")).strip():
                             await self._emit("assistant.reply", step=step, source="fast", text=str(cmd.args["text"]).strip())
 
+                pre_exec_frame = self._latest_frame
                 worker = asyncio.create_task(executor_worker())
                 fast_plan = None
                 notes_before_step = len(self._live_stream_notes)
@@ -1617,6 +1627,11 @@ class SkyDiveRuntime:
                 fast_escalated = any(r.command.verb == "escalate" for r in step_results)
                 if had_gui_action:
                     any_gui_executed_in_task = True
+                if step == 1 and had_gui_action and not is_pure_wait and self._deferred_reflexes:
+                    for line in self._deferred_reflexes:
+                        self.reflex_bridge.dispatch_line(line)
+                        print(f"[REFLEX DEFERRED ARMED] {line}", flush=True)
+                    self._deferred_reflexes.clear()
                 if had_gui_action and not is_pure_wait and self.cfg.agent.post_action_settle_ms > 0 and not self.cfg.agent.dry_run:
                     await asyncio.sleep(self.cfg.agent.post_action_settle_ms / 1000.0)
 
@@ -1653,6 +1668,7 @@ class SkyDiveRuntime:
                     r.command.verb.lower() in ("click", "double_click") for r in step_results
                 )
                 prev_ref = attach_extra_frames[-1] if attach_extra_frames else attach_frame
+                diff_ref = pre_exec_frame if pre_exec_frame is not None else prev_ref
                 if is_pure_wait:
                     # Consecutive `wait` steps are normal when observing live motion; allow extended fast observation
                     # while frames are actively changing so slow reflection never interrupts mid-animation.
@@ -1670,9 +1686,9 @@ class SkyDiveRuntime:
                         if len(recent_signatures) > 8:
                             recent_signatures = recent_signatures[-8:]
                     cycle_len = _detect_cycle(recent_signatures) if had_gui_action else 0
-                    if (cycle_len > 0 or is_single_click_step) and prev_ref is not None and raw_post_frame is not None:
+                    if (cycle_len > 0 or is_single_click_step) and diff_ref is not None and raw_post_frame is not None:
                         diff_ratio = await asyncio.to_thread(
-                            self._visual_diff_ratio, prev_ref.jpeg_bytes, raw_post_frame.jpeg_bytes
+                            self._visual_diff_ratio, diff_ref.jpeg_bytes, raw_post_frame.jpeg_bytes
                         )
                     if cycle_len > 0:
                         if diff_ratio is not None:
@@ -1685,10 +1701,10 @@ class SkyDiveRuntime:
                         repeated_same_action = False
                 no_effect_click = (
                     is_single_click_step
-                    and prev_ref is not None
+                    and diff_ref is not None
                     and raw_post_frame is not None
                     and diff_ratio is not None
-                    and diff_ratio < 0.002
+                    and diff_ratio < 0.003
                 )
 
                 fast_emitted_done = any(r.command.verb == "done" for r in step_results)

@@ -294,6 +294,17 @@ class SharedKVCacheMemory32K:
         if effective_total < trigger_limit:
             return False
 
+        # Step A (Image-first prune): drop older inline images before evicting text turns.
+        pruned = self.prune_old_images(keep_latest_turns=6)
+        total = sys_tokens + sum(self._turn_tokens(t) for t in self._turns)
+        if pruned > 0 and total <= int(self.input_budget * 0.55):
+            self._last_reported_prompt_tokens = None
+            self._tokens_added_since_report = 0
+            self._needs_prefill = True
+            self._eviction_events += 1
+            return True
+
+        # Step B (Text-pair eviction fallback): only when image pruning wasn't enough.
         driven_by_reported = reported_est > total
         pin_end = self._pinned_prefix_end_index()
 
