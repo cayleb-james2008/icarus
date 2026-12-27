@@ -84,6 +84,9 @@ _REPEAT_KEY_PATTERNS = (
     re.compile(rf"\b(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_REPEAT_KEY_ALT})\s+repeatedly\b", re.IGNORECASE),
     re.compile(rf"\bkeep\s+(?:pressing|tapping|hitting)\s+(?:the\s+)?(?P<key>{_REPEAT_KEY_ALT})\b", re.IGNORECASE),
     re.compile(rf"\brepeatedly\s+(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_REPEAT_KEY_ALT})\b", re.IGNORECASE),
+    re.compile(rf"\b(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_REPEAT_KEY_ALT})\s+or\s+click\b[^.;\n]{{0,60}}?\bwhenever\b", re.IGNORECASE),
+    re.compile(rf"\bstart\s+[a-z]+ing\b[^.;\n]{{0,60}}?\b(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_REPEAT_KEY_ALT})\b", re.IGNORECASE),
+    re.compile(rf"\b(?:press|hit|tap)\s+(?:the\s+)?(?P<key>{_REPEAT_KEY_ALT})\b[^.;\n]{{0,60}}?\bwhenever\s+(?:it|the\s+\w+)\s+lights?\s+up\b", re.IGNORECASE),
 )
 
 _STOP_KEY_ALIASES = {"return": "enter", "esc": "escape"}
@@ -183,16 +186,16 @@ def bind_goal_capabilities(
         hints.append("Reflex obstacle path: draw_path start=X1,Y1 goal=X2,Y2 [clearance=8] [max_length=N]")
 
     if _VISUAL_CUE_RE.search(text):
-        hints.append('Reflex visual cue: watch_cue kind=motion_spike roi=x,y,w,h action="press space"')
+        hints.append('Reflex visual cue: watch_cue kind=motion_spike roi=x,y,w,h action="press <HUD_KEY>"')
 
     if _MELODY_AUDIO_RE.search(text):
-        hints.append('Reflex melody match: audio_capture name=REF seconds=4.0 [action="press space"] [threshold=0.78]')
+        hints.append('Reflex melody match: audio_capture name=REF seconds=4.0 [action="press <HUD_KEY>"] [threshold=0.78]')
 
     if _RHYTHM_RE.search(text):
-        hints.append("Reflex rhythm follow: rhythm_follow key=space [bpm=120]")
+        hints.append("Reflex rhythm follow: rhythm_follow key=<HUD_KEY> [bpm=<BPM>]")
 
     if _AUTO_REPEAT_RE.search(text):
-        hints.append('Reflex auto-repeat: auto_repeat action="press enter" interval_ms=350  (stop: auto_repeat stop=true)')
+        hints.append('Reflex auto-repeat: auto_repeat action="press <HUD_KEY>" interval_ms=350  (stop: auto_repeat stop=true)')
 
     if wm is not None and hasattr(wm, "add_constraint"):
         for c in constraints:

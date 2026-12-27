@@ -46,6 +46,7 @@ _ACTION_VERBS: frozenset[str] = frozenset(
         "type",
         "press",
         "hotkey",
+        "hold_key",
         "wait",
         "done",
         "say",

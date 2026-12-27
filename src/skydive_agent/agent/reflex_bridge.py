@@ -69,6 +69,7 @@ class ReflexBridge:
         self.audio_watches: list[dict[str, Any]] = []
         self._prev_on_match = self._prev_on_key = None
         self._repeat_stop, self._repeat_thread = threading.Event(), None
+        self._emit_local = threading.local()
 
     def set_fast_action_cb(self, cb: Callable[[str], Any] | None) -> None: self._fast_action_cb = cb
     def set_frame_context(self, frame_provider: Callable[[], Any | None] | None, coord_space: str = "normalized") -> None:
@@ -89,21 +90,23 @@ class ReflexBridge:
         x0, y0 = self._to_px(roi[0], roi[1], d); rw, rh = self._to_px_size(roi[2], roi[3], d)
         return (int(round(x0)), int(round(y0)), max(1, int(round(rw))), max(1, int(round(rh))))
     def _emit_fast(self, line: str) -> None:
-        if (cb := self._fast_action_cb) is not None and line:
-            try: cb(line)
-            except Exception as exc: print(f"[REFLEX DISPATCH ERROR] {line!r}: {exc}", flush=True)
+        if (cb := self._fast_action_cb) is None or not line or getattr(self._emit_local, "active", False): return
+        self._emit_local.active = True
+        try: cb(line)
+        except Exception as exc: print(f"[REFLEX DISPATCH ERROR] {line!r}: {exc}", flush=True)
+        finally: self._emit_local.active = False
     def _ensure_audio_callbacks(self) -> None:
         if self.audio_reflex is None: return
-        if (cur_m := getattr(self.audio_reflex, "on_match", None)) is not self._handle_audio_match:
+        if (cur_m := getattr(self.audio_reflex, "on_match", None)) != self._handle_audio_match:
             self._prev_on_match, self.audio_reflex.on_match = cur_m, self._handle_audio_match
-        if (cur_k := getattr(self.audio_reflex, "on_key_trigger", None)) is not self._handle_rhythm_key:
+        if (cur_k := getattr(self.audio_reflex, "on_key_trigger", None)) != self._handle_rhythm_key:
             self._prev_on_key, self.audio_reflex.on_key_trigger = cur_k, self._handle_rhythm_key
     def _handle_audio_match(self, ev: Any) -> None:
         if (action := self._melody_actions.get(str(getattr(ev, "name", "")))): self._emit_fast(action)
-        if self._prev_on_match is not None: self._prev_on_match(ev)
+        if self._prev_on_match is not None and self._prev_on_match != self._handle_audio_match: self._prev_on_match(ev)
     def _handle_rhythm_key(self, key: str, beat_idx: int, fire_t: float) -> None:
         if key: self._emit_fast(f"press {key}")
-        if self._prev_on_key is not None: self._prev_on_key(key, beat_idx, fire_t)
+        if self._prev_on_key is not None and self._prev_on_key != self._handle_rhythm_key: self._prev_on_key(key, beat_idx, fire_t)
     def evaluate_audio_watch(self, intent: str, *, addressee: str | None = None, now_t: float | None = None) -> list[str]:
         ts, fired = (time.monotonic() if now_t is None else float(now_t)), []
         low_i, low_a = (intent or "").strip().lower(), (addressee or "").strip().lower()
@@ -137,7 +140,7 @@ class ReflexBridge:
         if self.tracker is not None and hasattr(self.tracker, "clear"): self.tracker.clear()
         if self.triggers is not None and hasattr(self.triggers, "clear"): self.triggers.clear()
         elif self.triggers is not None and isinstance(r := getattr(self.triggers, "_rules", None), dict): r.clear()
-        self.blob_tracker.clear(); self.audio_watches.clear(); self._melody_actions.clear()
+        self.blob_tracker.clear(); self.audio_watches.clear(); self._melody_actions.clear(); self._prev_on_match = self._prev_on_key = None
         return emitted
     def active_reflex_count(self) -> int:
         c = len(t) if isinstance(t := getattr(self.tracker, "_tracks", None), dict) else 0
@@ -156,8 +159,9 @@ class ReflexBridge:
         if (cmd := tokens[0].lower()) not in SUPPORTED_REFLEX_COMMANDS: return ReflexBridgeResult(False, False, f"unsupported_command: {cmd}")
         kwargs: dict[str, Any] = {}; pos: list[Any] = []
         for tok in tokens[1:]:
-            if "=" in tok: k, v = tok.split("=", 1); kwargs[k.strip()] = _parse_scalar(v.strip())
-            else: pos.append(_parse_scalar(tok))
+            if not (clean := tok.strip("[]")): continue
+            if "=" in clean: k, v = clean.split("=", 1); kwargs[k.strip()] = _parse_scalar(v.strip())
+            else: pos.append(_parse_scalar(clean))
         if pos: kwargs.setdefault("_args", pos)
         return self.dispatch(cmd, kwargs)
     def dispatch(self, command: str, args: dict[str, Any] | None = None) -> ReflexBridgeResult:

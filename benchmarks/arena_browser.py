@@ -228,6 +228,15 @@ class ArenaBrowser:
             elif verb in ("press", "hotkey"):
                 if len(tokens) < 2: return False, "missing_key"
                 kb.press(_norm_key_combo("+".join(tokens[1:])))
+            elif verb == "hold_key":
+                if len(tokens) < 2: return False, "missing_key"
+                key_name = _norm_key_combo(tokens[1])
+                ms = max(50.0, min(3000.0, float(tokens[2]) if len(tokens) > 2 else 300.0))
+                kb.down(key_name)
+                try:
+                    time.sleep(ms / 1000.0)
+                finally:
+                    kb.up(key_name)
             elif verb == "wait":
                 time.sleep(max(0.0, min(5.0, (float(tokens[1]) if len(tokens) > 1 else 100.0) / 1000.0)))
             return True, None

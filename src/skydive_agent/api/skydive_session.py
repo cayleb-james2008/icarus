@@ -238,6 +238,16 @@ def translate_command_to_skydive(
         if not keys:
             return None, None
         return f"press {'+'.join(keys)}", None
+    if verb == "hold_key":
+        raw_keys = args.get("keys")
+        keys = [str(k).strip().lower() for k in raw_keys if str(k).strip()] if raw_keys else []
+        if not keys:
+            k_single = str(args.get("key", "")).strip().lower()
+            keys = [k_single] if k_single else []
+        if not keys:
+            return None, None
+        ms = max(50, min(3000, int(round(float(args.get("ms", 300))))))
+        return f"hold_key {'+'.join(keys)} {ms}", None
     if verb == "wait":
         ms = max(0, min(10_000, int(args.get("ms", 200))))
         return f"wait {ms}", None
@@ -431,7 +441,7 @@ class _SkydiveWireExecutor:
             else:
                 return await self._local_executor().execute(cmd, use_frame)
 
-        if verb in ("press", "hotkey") and time.monotonic() < self._session._audio_stop_guard_until:
+        if verb in ("press", "hotkey", "hold_key", "click", "double_click") and time.monotonic() < self._session._audio_stop_guard_until:
             return ActionResult(command=cmd, ok=True, elapsed_ms=0.0, simulated=True, error="suppressed_post_audio_stop")
 
         # Android phone target (ADB) or headless/WebConsole session without an App ScreenCaptureKit stream:
