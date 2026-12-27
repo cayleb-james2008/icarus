@@ -1,0 +1,114 @@
+{
+  "run_id": "20261227T134604Z",
+  "mode": "live",
+  "ws_url": "ws://127.0.0.1:8790/v1/session",
+  "lang": "en",
+  "quick": false,
+  "auto_start": false,
+  "audio_kind": 3,
+  "fps": 10.0,
+  "results": [
+    {
+      "task": "cups",
+      "prompt_chars": 622,
+      "score": 75,
+      "commands_executed": 10,
+      "frames_sent": 411,
+      "frames_skipped": 1261,
+      "audio_chunks": 6183,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 247.73,
+      "error": null
+    },
+    {
+      "task": "that",
+      "prompt_chars": 702,
+      "score": null,
+      "commands_executed": 15,
+      "frames_sent": 398,
+      "frames_skipped": 2282,
+      "audio_chunks": 8993,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 360.06,
+      "error": null
+    },
+    {
+      "task": "stop",
+      "prompt_chars": 683,
+      "score": 66,
+      "commands_executed": 16,
+      "frames_sent": 144,
+      "frames_skipped": 641,
+      "audio_chunks": 2827,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 113.5,
+      "error": null
+    },
+    {
+      "task": "courier",
+      "prompt_chars": 681,
+      "score": null,
+      "commands_executed": 34,
+      "frames_sent": 373,
+      "frames_skipped": 2110,
+      "audio_chunks": 8992,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 360.05,
+      "error": null
+    },
+    {
+      "task": "desk",
+      "prompt_chars": 812,
+      "score": null,
+      "commands_executed": 1,
+      "frames_sent": 342,
+      "frames_skipped": 2346,
+      "audio_chunks": 8993,
+      "audio_kind": 3,
+      "auto_start": false,
+      "elapsed_s": 360.05,
+      "error": null
+    }
+  ],
+  "comparison": {
+    "tasks": {
+      "cups": {
+        "score": 75,
+        "skydive": 768,
+        "delta": -693
+      },
+      "that": {
+        "score": null,
+        "skydive": 994,
+        "delta": null
+      },
+      "stop": {
+        "score": 66,
+        "skydive": 972,
+        "delta": -906
+      },
+      "courier": {
+        "score": null,
+        "skydive": 1000,
+        "delta": null
+      },
+      "desk": {
+        "score": null,
+        "skydive": 989,
+        "delta": null
+      }
+    },
+    "completed": 2,
+    "total_tasks": 5,
+    "avg": 70.5,
+    "skydive_avg": 814.7,
+    "avg_delta": -744.2,
+    "beats": 0,
+    "ties": 0,
+    "losses": 2
+  }
+}
