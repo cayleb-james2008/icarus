@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import shutil
 import subprocess
 import time
@@ -13,8 +12,9 @@ from ..safety.guardrails import GuardDecision, SafetyGuardrails
 from ..types import ActionCommand, ActionResult, ScreenFrame
 from .atspi_grounder import find_exact_control, list_focused_controls
 from .hypr_capture import HyprCapture, query_active_window, query_hypr_monitors
-from .takeover_guard import TakeoverGuard
+from .takeover_guard import TakeoverGuard, TakeoverSnapshot
 from .wayland_input import WaylandVirtualInput
+from .wayland_servo import CatmullRomStroke, PointerServo
 
 
 class HyprlandExecutor:
@@ -26,20 +26,29 @@ class HyprlandExecutor:
         coord_space: str = "normalized",
         display_target: str = "auto",
         safety_mode: str = "smart",
+        burst_mode: bool = False,
         on_approval_needed: Callable[[ActionCommand, GuardDecision], None] | None = None,
         on_takeover: Callable[[tuple[int, int], tuple[int, int]], None] | None = None,
+        on_takeover_snapshot: Callable[[TakeoverSnapshot], None] | None = None,
+        capture_takeover_fn: Callable[[], Any] | None = None,
         input_backend: Any | None = None,
     ) -> None:
         self.coord_space = coord_space
         self.display_target = display_target
+        self.burst_mode = bool(burst_mode)
         self.guardrails = SafetyGuardrails(mode=safety_mode)  # type: ignore[arg-type]
         self._capture = HyprCapture(max_edge=960, jpeg_quality=82, monitor=display_target)
         self._input = input_backend or WaylandVirtualInput()
+        self._pointer_servo = PointerServo(self._input)
         self._on_approval_needed = on_approval_needed
         self._external_takeover = on_takeover
         self._paused = False
         self._pending_approval: tuple[ActionCommand, GuardDecision] | None = None
-        self._guard = TakeoverGuard(on_takeover=self._handle_takeover)
+        self._guard = TakeoverGuard(
+            on_takeover=self._handle_takeover,
+            capture_fn=capture_takeover_fn,
+            on_takeover_snapshot=on_takeover_snapshot,
+        )
         if hasattr(self._input, "set_move_callback"):
             self._input.set_move_callback(self._guard.note_synthetic_move)
 
@@ -51,8 +60,21 @@ class HyprlandExecutor:
     def pending_approval(self) -> tuple[ActionCommand, GuardDecision] | None:
         return self._pending_approval
 
+    @property
+    def takeover_guard(self) -> TakeoverGuard:
+        return self._guard
+
+    @property
+    def last_takeover_snapshot(self) -> TakeoverSnapshot | None:
+        return self._guard.last_snapshot
+
+    @property
+    def pointer_servo(self) -> PointerServo:
+        return self._pointer_servo
+
     def _handle_takeover(self, expected: tuple[int, int], actual: tuple[int, int]) -> None:
         self._paused = True
+        self._pointer_servo.stop_follow()
         self._input.release_all()
         if self._external_takeover is not None:
             self._external_takeover(expected, actual)
@@ -60,6 +82,7 @@ class HyprlandExecutor:
     def pause(self) -> None:
         self._paused = True
         self._guard.stop()
+        self._pointer_servo.stop_follow()
         self._input.release_all()
 
     def resume(self) -> None:
@@ -67,7 +90,10 @@ class HyprlandExecutor:
         self._pending_approval = None
 
     def capture_frame(self, *, force: bool = True) -> ScreenFrame | None:
-        return self._capture.capture(force=force)
+        frame = self._capture.capture(force=force)
+        if frame is not None:
+            self._guard.update_before_frame(frame)
+        return frame
 
     def _bounds(self, frame: ScreenFrame | None) -> tuple[int, int, int, int]:
         if frame is not None and frame.display_bounds is not None:
@@ -123,6 +149,8 @@ class HyprlandExecutor:
         t0 = time.perf_counter()
         v = cmd.verb.lower()
         a = cmd.args
+        if frame is not None:
+            self._guard.update_before_frame(frame)
         if v in ("noop", "done", "say", "escalate", "pen", "marker", "label", "caption", "clear"):
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
         if v == "wait":
@@ -149,19 +177,33 @@ class HyprlandExecutor:
             return ActionResult(command=cmd, ok=False, error=str(exc), elapsed_ms=(time.perf_counter() - t0) * 1000.0)
 
     def _exec_sync(self, v: str, a: dict[str, Any], frame: ScreenFrame | None) -> None:
+        smooth = bool(a["smooth"]) if "smooth" in a else (not self.burst_mode)
         if v == "move":
-            self._input.move_abs(*self._map_xy(a["x"], a["y"], frame))
+            self._input.move_abs(*self._map_xy(a["x"], a["y"], frame), smooth=smooth)
         elif v == "click":
             px, py = self._map_xy(a["x"], a["y"], frame)
-            self._input.click(px, py, button=str(a.get("button", "left")), count=max(1, int(a.get("count", 1))))
+            self._input.click(px, py, button=str(a.get("button", "left")), count=max(1, int(a.get("count", 1))), smooth=smooth)
         elif v == "double_click":
-            self._input.click(*self._map_xy(a["x"], a["y"], frame), button="left", count=2)
+            self._input.click(*self._map_xy(a["x"], a["y"], frame), button="left", count=2, smooth=smooth)
         elif v == "right_click":
-            self._input.click(*self._map_xy(a["x"], a["y"], frame), button="right", count=1)
+            self._input.click(*self._map_xy(a["x"], a["y"], frame), button="right", count=1, smooth=smooth)
+        elif v == "mouse_down":
+            self._input.mouse_down(*self._map_xy(a["x"], a["y"], frame), button=str(a.get("button", "left")), smooth=False)
+        elif v == "mouse_up":
+            self._input.mouse_up(*self._map_xy(a["x"], a["y"], frame), button=str(a.get("button", "left")), smooth=False)
         elif v == "drag":
             x1, y1 = self._map_xy(a["x1"], a["y1"], frame)
             x2, y2 = self._map_xy(a["x2"], a["y2"], frame)
             self._input.drag(x1, y1, x2, y2)
+        elif v == "stroke":
+            pts = [self._map_xy(p[0], p[1], frame) for p in (a.get("points") or [])]
+            CatmullRomStroke.stroke(
+                self._input,
+                pts,
+                hold=bool(a.get("hold", True)),
+                button=str(a.get("button", "left")),
+                speed_px_s=float(a.get("speed_px_s", 900.0)),
+            )
         elif v == "scroll":
             self._input.move_abs(*self._map_xy(a["x"], a["y"], frame), smooth=False)
             self._input.scroll(dx=float(a.get("dx", 0)), dy=float(a.get("dy", 0)))
@@ -169,6 +211,10 @@ class HyprlandExecutor:
             self._input.type_text(str(a.get("text", "")))
         elif v in ("press", "hotkey"):
             self._input.key_combo(list(a.get("keys") or []))
+        elif v == "key_down":
+            self._input.key_down(str(a.get("key", "")))
+        elif v == "key_up":
+            self._input.key_up(str(a.get("key", "")))
         elif v == "open_app":
             self._open_app_sync(str(a.get("text", "")))
         elif v == "open_url":
@@ -184,5 +230,6 @@ class HyprlandExecutor:
 
     def close(self) -> None:
         self._guard.stop()
+        self._pointer_servo.stop_follow()
         if hasattr(self._input, "close"):
             self._input.close()
