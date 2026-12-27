@@ -177,12 +177,21 @@ async def _probe_ws_click_latency(ws_url: str) -> dict[str, Any]:
     import websockets
 
     t0 = time.perf_counter()
-    async with websockets.connect(ws_url, open_timeout=2.0) as ws:
+    async with websockets.connect(ws_url, open_timeout=3.0) as ws:
+        await ws.send(json.dumps({"type": "session.create", "data": {"mode": "dry-run"}}))
+        while True:
+            ev = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+            if ev.get("type") == "session.created":
+                break
         cold_connect_ms = (time.perf_counter() - t0) * 1000.0
-        await ws.send(json.dumps({"type": "live.start"}))
         t_warm = time.perf_counter()
-        await ws.send(json.dumps({"type": "live.stop"}))
+        await ws.send(json.dumps({"type": "live.start", "data": {}}))
+        while True:
+            ev = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+            if ev.get("type") == "live.state":
+                break
         warm_send_ms = (time.perf_counter() - t_warm) * 1000.0
+        await ws.send(json.dumps({"type": "live.stop", "data": {}}))
     return {
         "status": "ok",
         "cold_connect_ms": round(cold_connect_ms, 2),

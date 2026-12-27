@@ -1,0 +1,84 @@
+{
+  "run_id": "20261227T112900Z",
+  "quick": false,
+  "screen_capture": {
+    "status": "ok",
+    "samples": 12,
+    "errors": 0,
+    "p50_ms": 56.11,
+    "p95_ms": 75.97,
+    "fps": 16.66,
+    "avg_jpeg_bytes": 19066
+  },
+  "ws_latency": {
+    "status": "ok",
+    "cold_connect_ms": 29.3,
+    "warm_roundtrip_ms": 0.34
+  },
+  "grounding_unseen_ui": {
+    "status": "skipped",
+    "reason": "no live grounder probe in desktop quick mode"
+  },
+  "burst_clicks": {
+    "status": "ok",
+    "kind": "synthetic_guard_loop",
+    "clicks": 240,
+    "elapsed_ms": 0.23,
+    "clicks_per_min": 62856845.0
+  },
+  "kokoro_tts": {
+    "status": "ok",
+    "ttfa_ms": 805.33,
+    "barge_in_stop_ms": 0.0,
+    "pcm_bytes": 74752
+  },
+  "selective_stop_probe": {
+    "status": "not_run",
+    "reason": "requires audio harness run"
+  },
+  "safety_guardrails": {
+    "status": "ok",
+    "passed": 21,
+    "total": 21,
+    "pass_rate": 1.0,
+    "failures": []
+  },
+  "doctor": {
+    "status": "ok",
+    "returncode": 0,
+    "doctor": {
+      "ok": true,
+      "vlm_ready": true,
+      "decision_ready": true,
+      "grounder_ready": true,
+      "backend_ready": true,
+      "venv_present": true,
+      "mmproj_present": true,
+      "decision_model_present": true,
+      "grounder_model_present": true,
+      "silero_vad_present": true,
+      "sensevoice_asr_present": true,
+      "piper_tts_present": true,
+      "kokoro_tts_present": true,
+      "ui_running": false,
+      "grim": true,
+      "wtype": true,
+      "wl_copy": true,
+      "pw_record": true,
+      "pw_play": true,
+      "wayland_protocols": {
+        "zwlr_virtual_pointer_manager_v1": true,
+        "zwp_virtual_keyboard_manager_v1": true,
+        "zwlr_layer_shell_v1": true,
+        "zwlr_screencopy_manager_v1": true
+      },
+      "gtk_layer_shell": true,
+      "webkit2": true,
+      "ui_bundle_built": true
+    }
+  },
+  "gpu_mes_failed": {
+    "status": "ok",
+    "mes_failed_count": 0
+  }
+}

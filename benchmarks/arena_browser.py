@@ -53,6 +53,20 @@ def _resolve_chromium_path() -> str | None:
     return shutil.which("chromium")
 
 
+_KEY_MAP = {
+    "enter": "Enter", "return": "Enter", "esc": "Escape", "escape": "Escape",
+    "space": "Space", "tab": "Tab", "backspace": "Backspace", "delete": "Delete",
+    "up": "ArrowUp", "arrowup": "ArrowUp", "down": "ArrowDown", "arrowdown": "ArrowDown",
+    "left": "ArrowLeft", "arrowleft": "ArrowLeft", "right": "ArrowRight", "arrowright": "ArrowRight",
+    "ctrl": "Control", "control": "Control", "alt": "Alt", "shift": "Shift", "meta": "Meta", "super": "Meta",
+}
+
+
+def _norm_key_combo(raw: str) -> str:
+    parts = [p.strip() for p in raw.split("+") if p.strip()]
+    return "+".join(_KEY_MAP.get(p.lower(), p) for p in parts)
+
+
 def _parse_int_pair(tokens: list[str], start: int) -> tuple[int, int] | None:
     if start + 1 >= len(tokens):
         return None
@@ -158,8 +172,9 @@ class ArenaBrowser:
     def execute_command(self, line: str, target: dict[str, Any] | None = None) -> tuple[bool, str | None]:
         """Inject a single Icarus computer.commands line via real Playwright input."""
         assert self.page is not None
+        raw = line.strip()
         try:
-            tokens = shlex.split(line.strip())
+            tokens = shlex.split(raw)
         except ValueError as exc:
             return False, f"parse_error:{exc}"
         if not tokens:
@@ -178,12 +193,13 @@ class ArenaBrowser:
                 pt = _xy()
                 if pt is None: return False, "missing_coords"
                 mouse.move(*pt)
-            elif verb in ("click", "double_click", "right_click"):
+            elif verb in ("click", "double", "double_click", "right_click"):
                 pt = _xy()
                 if pt is None: return False, "missing_coords"
-                if verb == "click": mouse.click(*pt)
-                elif verb == "double_click": mouse.dblclick(*pt)
-                else: mouse.click(*pt, button="right")
+                is_right = verb == "right_click" or (len(tokens) >= 4 and tokens[3].lower() == "right")
+                if verb in ("double", "double_click"): mouse.dblclick(*pt)
+                elif is_right: mouse.click(*pt, button="right")
+                else: mouse.click(*pt)
             elif verb in ("mouse_down", "mouse_up"):
                 pt = _xy()
                 if pt is not None: mouse.move(*pt)
@@ -194,35 +210,31 @@ class ArenaBrowser:
                 mouse.move(*pts[0])
                 mouse.down()
                 for px, py in pts[1:]:
-                    mouse.move(px, py, steps=3)
+                    mouse.move(px, py, steps=4)
                 mouse.up()
             elif verb == "scroll":
-                mouse.wheel(float(tokens[1]) if len(tokens) > 1 else 0.0, float(tokens[2]) if len(tokens) > 2 else 0.0)
+                if len(tokens) >= 5 and (pt := _parse_int_pair(tokens, 1)) is not None:
+                    mouse.move(*pt)
+                    mouse.wheel(float(tokens[3]), float(tokens[4]))
+                else:
+                    mouse.wheel(float(tokens[1]) if len(tokens) > 1 else 0.0, float(tokens[2]) if len(tokens) > 2 else 0.0)
             elif verb == "type":
-                kb.type(" ".join(tokens[1:]))
-            elif verb == "press":
+                kb.type(tokens[1] if len(tokens) == 2 else " ".join(tokens[1:]))
+            elif verb in ("press", "hotkey"):
                 if len(tokens) < 2: return False, "missing_key"
-                kb.press(tokens[1])
-            elif verb == "hotkey":
-                if len(tokens) < 2: return False, "missing_hotkey"
-                kb.press("+".join(tokens[1:]))
+                kb.press(_norm_key_combo("+".join(tokens[1:])))
             elif verb == "wait":
                 time.sleep(max(0.0, min(5.0, (float(tokens[1]) if len(tokens) > 1 else 100.0) / 1000.0)))
-            else:
-                return True, None
             return True, None
         except Exception as exc:
             return False, str(exc)
 
     def poll_result_score(self, task_id: str) -> int | None:
-        """Read ONLY the visible end-of-task numeric score on the result screen (0-1000)."""
+        """Read ONLY the visible final settlement score on the result screen (0-1000)."""
         assert self.page is not None
         scope, is_cups = self._task_scope(task_id)
         try:
-            if is_cups:
-                loc = scope.locator(".res-score, #resScore, .result .big")
-            else:
-                loc = scope.locator(".result .big")
+            loc = scope.locator("#results.show #resultsCard .big") if is_cups else scope.locator(".result:has(#retry) .big")
             if loc.count() == 0 or not loc.first.is_visible():
                 return None
             return parse_score_text(loc.first.inner_text())

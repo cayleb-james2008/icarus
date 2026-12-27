@@ -102,12 +102,21 @@ class VirtualAudioSink:
             raise
 
     def start_recorder(self) -> subprocess.Popen[bytes]:
-        """Start `pw-record` capturing raw 24 kHz mono s16le PCM from the monitor source."""
-        if not shutil.which("pw-record"):
-            raise RuntimeError("pw-record is required to stream virtual monitor audio")
+        """Start `parec` (or `pw-record` sink-capture) streaming raw 24 kHz mono s16le PCM from the monitor."""
         self.stop_recorder()
-        self._proc = subprocess.Popen(
-            [
+        if shutil.which("parec"):
+            cmd = [
+                "parec",
+                "--raw",
+                f"--rate={self.sample_rate}",
+                "--channels=1",
+                "--format=s16le",
+                "--latency-msec=40",
+                "-d",
+                self.monitor_source,
+            ]
+        elif shutil.which("pw-record"):
+            cmd = [
                 "pw-record",
                 "--raw",
                 "--rate",
@@ -116,13 +125,15 @@ class VirtualAudioSink:
                 "1",
                 "--format",
                 "s16",
+                "-P",
+                "stream.capture.sink=true",
                 "--target",
-                self.monitor_source,
+                self.sink_name,
                 "-",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
+            ]
+        else:
+            raise RuntimeError("parec or pw-record is required to stream virtual monitor audio")
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         return self._proc
 
     def stop_recorder(self) -> None:
