@@ -215,3 +215,102 @@ def build_deictic_strip(
         elif frame is not None:
             out.append((frame, label))
     return out
+
+
+def _select_contact_sheet_entries(
+    entries: list[Any], onset_mono: float, *, max_panels: int = 4, dedup_mad: float = _DEFAULT_DEDUP_MAD
+) -> list[tuple[Any, str, bool]]:
+    valid = [e for e in entries if getattr(e, "frame", None) is not None]
+    if not valid:
+        return []
+    limit = max(1, min(4, int(max_panels)))
+    onset = min(valid, key=lambda e: abs(float(e.t_mono) - onset_mono))
+    onset_t, onset_th = float(onset.t_mono), _gray_thumb_64x36(onset)
+    if limit == 1:
+        return [(onset, "AT VOICE ONSET (0.0s)", True)]
+    before, after, last_b, last_a = [], [], None, None
+    for e in sorted(valid, key=lambda x: float(x.t_mono)):
+        if e is onset:
+            continue
+        t, th = float(e.t_mono), _gray_thumb_64x36(e)
+        if not _is_visually_distinct(th, onset_th, dedup_mad):
+            continue
+        if t < onset_t:
+            if last_b is None or _is_visually_distinct(th, last_b, dedup_mad):
+                before.append(e); last_b = th
+        elif last_a is None or _is_visually_distinct(th, last_a, dedup_mad):
+            after.append(e); last_a = th
+    def _pick(items: list[Any], k: int) -> list[Any]:
+        if k <= 0 or not items:
+            return []
+        if len(items) <= k:
+            return items
+        if k == 1:
+            return [items[-1]]
+        return [items[int(round(float(i)))] for i in np.linspace(0, len(items) - 1, num=k)]
+    want_a = 1 if (after and limit >= 2) else 0
+    picked_b = _pick(before, limit - 1 - want_a)
+    picked_a = _pick(after, limit - 1 - len(picked_b))
+    if len(picked_b) + len(picked_a) < limit - 1 and len(before) > len(picked_b):
+        picked_b = _pick(before, limit - 1 - len(picked_a))
+    out: list[tuple[Any, str, bool]] = []
+    for i, e in enumerate(picked_b):
+        out.append((e, f"-{len(picked_b) - i} ({float(e.t_mono) - onset_mono:+.1f}s)", False))
+    out.append((onset, "AT VOICE ONSET (0.0s)", True))
+    for i, e in enumerate(picked_a):
+        out.append((e, f"+{i + 1} ({float(e.t_mono) - onset_mono:+.1f}s)", False))
+    return out
+
+
+def build_deictic_contact_sheet(
+    frame_ring: Any, onset_mono: float | None, *, pre_s: float = 3.8, post_s: float = 2.6,
+    max_panels: int = 4, dedup_mad: float = _DEFAULT_DEDUP_MAD,
+) -> list[tuple[ScreenFrame, str]]:
+    """Tile up to 4 distinct frames into ONE 1280x800 2x2 JPEG contact sheet with bold headers."""
+    if frame_ring is None or onset_mono is None:
+        return []
+    target = float(onset_mono)
+    try:
+        entries = list(frame_ring.window(target - float(pre_s), target + float(post_s), max_frames=240) or ())
+    except Exception:
+        return []
+    selected = _select_contact_sheet_entries(entries, target, max_panels=max_panels, dedup_mad=dedup_mad)
+    if not selected:
+        return []
+    w, h, hdr_h = 1280, 800, 34
+    cw, ch = w // 2, h // 2
+    canvas = Image.new("RGB", (w, h), (14, 14, 18))
+    draw = ImageDraw.Draw(canvas)
+    try:
+        font = ImageFont.load_default(size=18)
+    except TypeError:
+        font = ImageFont.load_default()
+    for idx, (entry, label, is_onset) in enumerate(selected[:4]):
+        x0, y0 = (idx % 2) * cw, (idx // 2) * ch
+        border = (255, 210, 0) if is_onset else (90, 96, 112)
+        fg = (255, 224, 64) if is_onset else (245, 245, 250)
+        draw.rectangle((x0, y0, x0 + cw - 1, y0 + ch - 1), outline=border, width=2)
+        draw.rectangle((x0 + 2, y0 + 2, x0 + cw - 3, y0 + hdr_h), fill=(24, 24, 30) if is_onset else (18, 20, 26))
+        draw.text((x0 + 10, y0 + 7), label, fill=fg, font=font)
+        fr = entry.frame
+        if isinstance(fr, ScreenFrame) and fr.jpeg_bytes:
+            try:
+                with Image.open(io.BytesIO(fr.jpeg_bytes)) as raw:
+                    im = raw.convert("RGB")
+                im.thumbnail((cw - 6, ch - hdr_h - 6), Image.Resampling.LANCZOS)
+                px = x0 + (cw - im.width) // 2
+                py = y0 + hdr_h + (ch - hdr_h - im.height) // 2
+                canvas.paste(im, (px, py))
+            except Exception:
+                pass
+    buf = io.BytesIO()
+    canvas.save(buf, format="JPEG", quality=82)
+    onset_fr = next((e.frame for e, _, flag in selected if flag), selected[-1][0].frame)
+    sheet = ScreenFrame(
+        jpeg_bytes=buf.getvalue(), width=w, height=h,
+        seq=getattr(onset_fr, "seq", 0), ts=getattr(onset_fr, "ts", 0.0),
+        mime_type="image/jpeg", saved_path=None,
+        display_bounds=getattr(onset_fr, "display_bounds", None),
+        display_id=getattr(onset_fr, "display_id", None),
+    )
+    return [(sheet, " | ".join(lbl for _, lbl, _ in selected))]

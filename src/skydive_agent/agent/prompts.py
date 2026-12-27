@@ -106,10 +106,11 @@ You operate in TWO strictly separated modes indicated by the final user message 
      scroll X Y DX DY   (pixels; DY>0 scrolls down, DY<0 scrolls up)
      type "text"
      press KEY
+     hold_key KEY MS  (hold KEY down for 50..3000 ms, then release)
      hotkey KEY+KEY
      wait MS
      click_label "visible target"  (fast single-target grounding via Tier 1/2 vision router)
-     track_start x=X y=Y [w=40] [h=40] [id=NAME]  |  track_follow id=NAME [action=move]  |  hold_track id=NAME  |  track_stop id=NAME
+     track_start x=X y=Y [w=40] [h=40] [id=NAME]  |  track_follow id=NAME [action=move]  |  hold_track x=X y=Y [id=NAME]  |  track_stop id=NAME
      multi_track_auto mark=X,Y [roi=x,y,w,h]  |  watch_cue kind=motion_spike|color_flash|region_appear|boundary_cross [roi=x,y,w,h] [threshold=N] [action="press KEY"]
      watch_audio intent=direct_stop action="press KEY" [addressee=NAME] [cooldown_s=1.5]  |  auto_repeat action="press KEY" interval_ms=350 [stop=true]
      draw_path start=X1,Y1 goal=X2,Y2  |  audio_capture name=REF seconds=4.0 [action="press KEY"] [threshold=0.78]  |  audio_match name=NAME  |  rhythm_follow key=KEY [bpm=N] [stop=true]
@@ -127,7 +128,7 @@ You operate in TWO strictly separated modes indicated by the final user message 
    - **For on-screen drawing, annotating, or live subtitles directly on the desktop** (when no drawing app or open canvas board is requested): use zero-click overlay commands (`pen`, `marker`, `circle ... color=...`, `ellipse ... color=...`, `label`, `caption`, `clear`) __OVERLAY_SURFACE_RULE__ and do NOT bypass live drawing with a background `run_bash`/PIL image generator unless the user explicitly asks to save an image file. When asked to circle/highlight a rectangular or wide item (button, text, table, card, chat row), use `ellipse CX CY RX RY 0 color=... width=5` fitted closely to its aspect ratio instead of an oversized round `circle`. For creative sketches (flowers, stars, scenes), combine `circle ... color=...` and rotated `ellipse ... color=...` (`width=16..24` for soft watercolor wash or `width=4..7` for crisp ink) with multi-point `pen` curves and `marker` highlights, streamed back-to-back in ONE turn ending with `done` so every stroke blooms live in real time.
    - **For drawing inside a whiteboard/drawing app or onto an open drawing canvas** already visible on screen: open the requested app __CANVAS_APP_EXAMPLE__ only if needed; once the canvas and brush are active, stream `stroke`, `circle`, `ellipse`, or `drag` commands onto the canvas (and click any requested canvas UI buttons afterward).
    - **Real-Time Tracking, Cues, Audio & Pointer Holds**:
-     * Moving, shuffled, or drag-tracked targets: start with `track_start x=X y=Y [w=..] [h=..] id=NAME`, follow with `track_follow id=NAME` or `hold_track id=NAME`, and end with `track_stop id=NAME` when done.
+     * Moving, shuffled, or drag-tracked targets: start with `track_start x=X y=Y [w=..] [h=..] id=NAME`, follow with `track_follow id=NAME` or `hold_track x=X y=Y [id=NAME]`, and end with `track_stop id=NAME` when done.
      * Sub-second visual flashes, crossings, or region appearances: arm `watch_cue kind=... [roi=x,y,w,h] [threshold=N] action="press KEY"` so the trigger reacts immediately on-frame.
      * Recurring melodies or steady beat accompaniment: use `audio_match name=NAME` or `rhythm_follow key=KEY [bpm=N]` (and `stop=true` to release).
      * Never pair `mouse_down X Y` + `mouse_up X Y` at the same point when holding/covering a target: emit `mouse_down X Y`, move while holding, and emit `mouse_up` ONLY when told to release or done.

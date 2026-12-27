@@ -1,8 +1,7 @@
 """Session audio routing: selective user mic (kind=2) and speech + non-speech desktop audio (kind=3)."""
 from __future__ import annotations
 
-import asyncio
-import inspect
+import asyncio, inspect, re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -13,7 +12,7 @@ from ..audio.asr_timestamps import decode_with_metadata
 from ..audio.av_clock import AVClock, now_mono
 from ..audio.non_speech import CEDAudioTagger, NonSpeechAnalyzer, NonSpeechSnapshot
 from ..audio.vad import rms_dbfs
-from ..perception.deictic_strip import build_deictic_strip
+from ..perception.deictic_strip import build_deictic_contact_sheet
 from ..perception.intent_filter import IntentResult, SelectiveSpeechFilter, SpeechIntent, is_dangling_self_correction
 from ..types import ScreenFrame
 
@@ -21,6 +20,24 @@ _NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 _NON_SPEECH_TAGS = ("music", "ping", "ding", "synthesizer", "drum")
 _SHORT_FILLERS = frozenset({"oh", "oh.", "?", "hmm", "hmm.", "uh", "um", "ah", "ah.", "hm"})
 _PARTIAL_MIN_SPEECH_S, _PARTIAL_CHECK_INTERVAL_S, _STITCH_WINDOW_S = 0.35, 0.24, 2.2
+_ASR_HOMOPHONE_PATTERNS = (
+    (re.compile(r"\b(go\s+back|back|step\s+back|rewind|skip|move|go\s+forward|forward)\s+to\b", re.I), r"\1 two"),
+    (re.compile(r"\bto\s+(ahead|back|frames|pictures|photos|images|slides|steps|seconds|times|more|ago|left|right|up|down)\b", re.I), r"two \1"),
+    (re.compile(r"\b(number|item|step|frame|slide|option|picture)\s+to\b", re.I), r"\1 two"),
+    (re.compile(r"\b(wait|for|hold\s+for)\s+to\s+(seconds|minutes|beats)\b", re.I), r"\1 two \2"),
+)
+_FORWARD_DEICTIC_RE = re.compile(r"\b(next|ahead|following|coming\s+up|this\s+one|upcoming|after\s+this)\b", re.I)
+
+
+def normalize_asr_homophones(text: str) -> str:
+    out = text or ""
+    for pat, repl in _ASR_HOMOPHONE_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
+def _has_forward_deictic(text: str) -> bool:
+    return bool(text and _FORWARD_DEICTIC_RE.search(text))
 
 
 def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
@@ -259,7 +276,7 @@ class DesktopAudioRouter:
         try:
             sound_note, snap = await asyncio.to_thread(self._analyze_snap, pcm16k, rel_t=rel_t)
             raw_text, metadata = await self._decode_pcm(pcm16k, asr)
-            clean = " ".join(raw_text.split()).strip()
+            clean = normalize_asr_homophones(" ".join(raw_text.split()).strip())
             if clean and not is_asr_filler_hallucination(clean, snap):
                 if self._pending_correction is not None and (now_t - self._pending_correction_t) <= _STITCH_WINDOW_S:
                     p_text, p_rel, p_mono = self._pending_correction
@@ -276,13 +293,22 @@ class DesktopAudioRouter:
                     note = f"{note} {intent_tag}"
                 if sound_note:
                     note = f"{note} ({sound_note.split(': ', 1)[1] if ': ' in sound_note else sound_note})"
-                if contains_deictic_cue(clean) and (deictic := build_deictic_strip(frame_ring, ref_mono)):
+                if contains_deictic_cue(clean) and (deictic := build_deictic_contact_sheet(frame_ring, ref_mono)):
                     note = f"{note} [frames={','.join(lbl for _, lbl in deictic)}]"
-                    if hasattr(runtime, "push_deictic_frames"):
+                    if hasattr(runtime, "push_deictic_frames") and callable(runtime.push_deictic_frames):
                         runtime.push_deictic_frames(deictic)
                     else:
                         for df, _ in deictic:
                             runtime.push_live_stream_update(frame=df)
+                if _has_forward_deictic(clean) and frame_ring is not None and hasattr(runtime, "push_deictic_frames") and callable(runtime.push_deictic_frames):
+                    async def _followup(r=runtime, fr=frame_ring, om=ref_mono) -> None:
+                        await asyncio.sleep(2.3)
+                        if (sheet := build_deictic_contact_sheet(fr, om, pre_s=2.0, post_s=2.6)):
+                            r.push_deictic_frames(sheet)
+                    try:
+                        asyncio.get_running_loop().create_task(_followup())
+                    except RuntimeError:
+                        pass
                 print(f"[DESKTOP_AUDIO] {note}", flush=True)
                 runtime.push_live_stream_update(speech=note, frame=frame)
                 if emit_cb is not None:

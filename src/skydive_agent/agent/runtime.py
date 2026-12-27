@@ -58,7 +58,8 @@ _EARLY_PARTIAL_SAFE_VERBS = _OVERLAY_VERBS | frozenset({
     "say", "open_app", "open_url", "move", "click", "double_click", "scroll", "wait", "noop",
 })
 _FAST_OUTPUT = (
-    "Emit one command or a compact deterministic batch (e.g. type + press Enter), or a Tier 0.5 reflex/click_label line, "
+    "Emit one command or a multi-line deterministic batch (batch ALL visible blank table/form cells in one turn, or type + press Enter), "
+    "or a Tier 0.5 reflex/click_label line, "
     "or screen overlay lines followed by done, or `say \"...\"` + `done` (never output `noop` to a direct request). No thinking or prose."
 )
 _NO_EFFECT_CLICK_NOTE = (
@@ -1665,7 +1666,7 @@ class SkyDiveRuntime:
                 last_step_was_wait = is_pure_wait
                 diff_ratio: float | None = None
                 is_single_click_step = bool(step_results) and all(
-                    r.command.verb.lower() in ("click", "double_click") for r in step_results
+                    r.command.verb.lower() in ("click", "double_click", "drag", "stroke") for r in step_results
                 )
                 prev_ref = attach_extra_frames[-1] if attach_extra_frames else attach_frame
                 diff_ref = pre_exec_frame if pre_exec_frame is not None else prev_ref

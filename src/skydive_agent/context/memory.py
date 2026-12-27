@@ -42,14 +42,34 @@ def _compact_turn_snippet(turn: "MemoryTurn") -> str:
     # Strip verbose mode boilerplate so summary stays dense and informative
     lines = [ln.strip() for ln in turn.text.splitlines() if ln.strip()]
     keep: list[str] = []
+    audio_lines: list[str] = []
     for ln in lines:
         if ln.startswith(("Emit the next", "Return strict JSON", "Completed step:", "Timestamp:")):
             continue
-        keep.append(ln)
-    body = " | ".join(keep) if keep else turn.text.strip()
-    body = re.sub(r"\s+", " ", body)
-    if len(body) > 160:
-        body = body[:157] + "..."
+        if "Live desktop audio" in ln:
+            audio_lines.append(ln)
+        else:
+            keep.append(ln)
+    if audio_lines:
+        audio_part = " | ".join(re.sub(r"\s+", " ", a) for a in audio_lines)
+        other_part = re.sub(r"\s+", " ", " | ".join(keep)) if keep else ""
+        if len(audio_part) >= 500:
+            body = audio_part[:497] + "..."
+        elif other_part:
+            rem = 500 - len(audio_part) - 3
+            if rem > 10:
+                if len(other_part) > rem:
+                    other_part = other_part[: rem - 3] + "..."
+                body = f"{audio_part} | {other_part}"
+            else:
+                body = audio_part
+        else:
+            body = audio_part
+    else:
+        body = " | ".join(keep) if keep else turn.text.strip()
+        body = re.sub(r"\s+", " ", body)
+        if len(body) > 160:
+            body = body[:157] + "..."
     if turn.frame is not None and turn.extra_frames:
         img_tag = f" [img seq={turn.frame.seq}..{turn.extra_frames[-1].seq}]"
     elif turn.frame is not None:
@@ -242,7 +262,7 @@ class SharedKVCacheMemory32K:
         self._tokens_added_since_report += self._turn_tokens(turn)
 
     def _build_compaction_pair(self) -> list[MemoryTurn]:
-        max_chars = max(400, self.cfg.max_summary_chars)
+        max_chars = max(4800, self.cfg.max_summary_chars)
         kept_lines: list[str] = []
         used = 0
         # Keep the newest archived summaries within `max_summary_chars`
@@ -294,17 +314,7 @@ class SharedKVCacheMemory32K:
         if effective_total < trigger_limit:
             return False
 
-        # Step A (Image-first prune): drop older inline images before evicting text turns.
-        pruned = self.prune_old_images(keep_latest_turns=6)
-        total = sys_tokens + sum(self._turn_tokens(t) for t in self._turns)
-        if pruned > 0 and total <= int(self.input_budget * 0.55):
-            self._last_reported_prompt_tokens = None
-            self._tokens_added_since_report = 0
-            self._needs_prefill = True
-            self._eviction_events += 1
-            return True
-
-        # Step B (Text-pair eviction fallback): only when image pruning wasn't enough.
+        # Evict oldest unpinned (user, assistant) pairs directly down to `evict_target_ratio`.
         driven_by_reported = reported_est > total
         pin_end = self._pinned_prefix_end_index()
 
