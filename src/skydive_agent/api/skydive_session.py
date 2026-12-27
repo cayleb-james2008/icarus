@@ -40,7 +40,10 @@ from ..actions.parser import match_instant_clear, match_instant_partial_prep
 from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
 from ..context.history_store import HistoryStore, frame_retention_from_config
 from ..llm.realtime_bridge import RealtimeSessionBridge, resolve_realtime_provider
+from ..perception.intent_filter import SelectiveSpeechFilter
 from ..types import ActionCommand, ActionResult, EngineEvent, ScreenFrame
+from .session_audio import DesktopAudioRouter, classify_user_mic_transcript, resample_pcm16
+from .session_frames import FrameIngestionBuffer, cancel_session_tasks
 
 MEDIA_HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
@@ -74,19 +77,6 @@ def _is_incomplete_partial_prefix(text: str) -> bool:
     """Filter bare greetings/lead-ins during mid-speech partial ASR so they don't waste LLM calls."""
     compact = re.sub(r"[\s。，！？,.!?…~～、]+", "", text or "")
     return compact in _INCOMPLETE_PARTIAL_PREFIXES
-
-
-def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
-    """Fast linear PCM16 mono resampler (e.g. 24 kHz App mic -> 16 kHz Silero VAD)."""
-    if src_rate == dst_rate or len(pcm) < 4:
-        return pcm
-    samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
-    n_src = samples.shape[0]
-    n_dst = max(1, int(round(n_src * dst_rate / float(src_rate))))
-    x_old = np.linspace(0.0, 1.0, num=n_src, endpoint=False)
-    x_new = np.linspace(0.0, 1.0, num=n_dst, endpoint=False)
-    out = np.interp(x_new, x_old, samples)
-    return np.clip(np.round(out), -32768, 32767).astype(np.int16).tobytes()
 
 
 def _frame_size(frame: ScreenFrame | None) -> tuple[int, int]:
@@ -578,7 +568,11 @@ class SkydiveAppSession:
         self._utterance_gen: int = 0
         self._speech_cancel_gen: int = 0
         self._early_dispatch_tasks: set[asyncio.Task[Any]] = set()
+        self._desktop_audio_tasks: set[asyncio.Task[Any]] = set()
         self._partial_asr_task: asyncio.Task[Any] | None = None
+        self._speech_filter = SelectiveSpeechFilter()
+        self._desktop_audio = DesktopAudioRouter(sample_rate=base_runtime.cfg.vad.sample_rate)
+        self._frame_buffer = FrameIngestionBuffer()
         self._last_partial_text: str = ""
         self._early_acted_count: int = 0
         self._early_attempt_count: int = 0
@@ -1251,7 +1245,29 @@ class SkydiveAppSession:
                     self._pending_asr_elapsed_ms = float(asr_ev.elapsed_ms)
                     await self.emit("live.transcript", role="user", text=transcript, final=True)
                     if cancel_gen == self._speech_cancel_gen:
-                        await self._start_task(transcript, source="voice")
+                        decision = classify_user_mic_transcript(
+                            transcript,
+                            task_active=not self.runtime.is_idle,
+                            speech_filter=self._speech_filter,
+                        )
+                        if decision.action == "stop_task":
+                            await self.runtime.stop_current(reason="voice_direct_stop")
+                            await self._close_active_tasks("stopped", outcome="cancelled", reason="voice_direct_stop")
+                            await self.set_label("Listening" if self.live_on else "Idle")
+                        elif decision.action == "inject_stream":
+                            self.runtime.push_live_stream_update(
+                                speech=f"Live self-correction: {decision.text}",
+                                frame=self.latest_app_frame,
+                            )
+                            self.runtime.set_soft_pause(False)
+                        elif decision.action == "ignore":
+                            print(
+                                f"[ASR] Filtered ({decision.intent.value}): {transcript!r} (active task preserved)",
+                                flush=True,
+                            )
+                            self.runtime.set_soft_pause(False)
+                        else:
+                            await self._start_task(decision.text, source="voice")
                 else:
                     if transcript:
                         print(f"[ASR] Ignored filler noise: {transcript!r}", flush=True)
@@ -1289,21 +1305,13 @@ class SkydiveAppSession:
             # Ignore host desktop App ScreenCaptureKit stream while controlling an Android phone via ADB
             if self._resolved_target() == "android":
                 return
-            # ScreenCaptureKit JPEG frame
-            try:
-                with Image.open(BytesIO(payload)) as im:
-                    w, h = im.size
-            except Exception:
+            frame = self._frame_buffer.ingest_jpeg(payload, seq=seq)
+            if frame is None:
                 return
-            frame = ScreenFrame(jpeg_bytes=payload, width=w, height=h, seq=seq)
-            self._app_frames_by_seq[seq] = frame
-            if len(self._app_frames_by_seq) > 64:
-                for old_seq in sorted(self._app_frames_by_seq)[:-64]:
-                    self._app_frames_by_seq.pop(old_seq, None)
-            if seq >= self.latest_app_seq:
-                self.latest_app_seq = seq
-                self.latest_app_frame = frame
-                self._last_app_frame_at = time.monotonic()
+            self._app_frames_by_seq = self._frame_buffer.by_seq
+            self.latest_app_seq = self._frame_buffer.latest_seq
+            self.latest_app_frame = self._frame_buffer.latest_frame
+            self._last_app_frame_at = self._frame_buffer.last_frame_at
             self._frame_ready.set()
             return
 
@@ -1357,6 +1365,26 @@ class SkydiveAppSession:
             else:
                 if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
                     self._ptt_audio.extend(payload)
+            return
+
+        if kind == 3:
+            # 24 kHz mono PCM16 desktop/environment audio: NEVER cancels active task.
+            if len(payload) % 2:
+                return
+            for pcm16k, onset_s in self._desktop_audio.feed_pcm_24k(payload, ts=ts):
+                task = asyncio.create_task(
+                    self._desktop_audio.decode_and_push(
+                        pcm16k,
+                        onset_s=onset_s,
+                        asr=self.runtime.asr,
+                        runtime=self.runtime,
+                        frame=self.latest_app_frame,
+                        emit_cb=self.emit,
+                    )
+                )
+                self._desktop_audio_tasks.add(task)
+                task.add_done_callback(self._desktop_audio_tasks.discard)
+            return
 
     async def handle_json(self, raw_text: str) -> None:
         try:
@@ -1853,6 +1881,8 @@ class SkydiveAppSession:
                 await asyncio.gather(self._tts_synth_task, return_exceptions=True)
             self._tts_synth_task = None
             self._discard_pending_speech()
+            await cancel_session_tasks(self, reason="client_disconnected")
+            self._frame_buffer.clear()
             if self._realtime is not None:
                 await self._realtime.aclose()
                 self._realtime = None
