@@ -38,7 +38,20 @@ def parse_reflection_json(raw: str) -> ReflectionDecision:
     if "next_step" in obj and "next_action_plan" not in obj:
         obj["next_action_plan"] = obj.pop("next_step")
     obj.pop("memory", None)
+    obj.pop("reflexes", None)
     return ReflectionDecision.model_validate(obj)
+
+
+def parse_reflex_commands(raw: str) -> list[str]:
+    """Extract optional `reflexes` list of command strings from reflection JSON."""
+    try:
+        obj = _extract_json_dict(raw)
+    except Exception:
+        return []
+    items = obj.get("reflexes")
+    if not isinstance(items, list):
+        return []
+    return [str(x).strip() for x in items if isinstance(x, str) and x.strip()]
 
 
 def parse_memory_updates(raw: str) -> dict[str, Any]:
@@ -110,6 +123,7 @@ class ReflectionReport:
     messages_sent: int
     evicted_before_call: bool
     memory_updates: dict[str, Any] = field(default_factory=dict)
+    reflexes: list[str] = field(default_factory=list)
 
 
 class PostActionReflector:
@@ -179,7 +193,7 @@ class PostActionReflector:
             "Critically verify from the screenshot whether the ENTIRE goal (including visual quality and completeness) is truly achieved. "
             "If you need earlier interactions/screenshots or local shell info, invoke `recall_history ...` or `run_bash ...` in next_action_plan. "
             f"Otherwise write a clear ordered milestone plan in next_action_plan (with {plan_coords} for the immediate next step). "
-            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan (optional: memory with entities/constraints/pin)."
+            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan (optional: memory with entities/constraints/pin, reflexes list of Tier 0.5 command lines)."
         )
         return await self._run_reflect_turn(
             prompt=reflect_prompt,
@@ -208,7 +222,7 @@ class PostActionReflector:
             f"{recalled.format_text()}\n"
             "Use the recalled operations and attached historical screenshots above to decide the actual task status, "
             "run another `recall_history ...` / `run_bash ...` if needed, or emit a concrete next_action_plan. "
-            "Keep reasoning concise and emit strict JSON immediately with exact keys: task_completed, should_continue, next_action_plan (optional: memory)."
+            "Keep reasoning concise and emit strict JSON immediately with exact keys: task_completed, should_continue, next_action_plan (optional: memory, reflexes)."
         )
         primary = recalled.frames[0] if recalled.frames else None
         extras = recalled.frames[1:] if len(recalled.frames) > 1 else None
@@ -238,7 +252,7 @@ class PostActionReflector:
             f"{bash_result.format_text()}\n"
             "Use the command result above to decide whether the goal is now complete, invoke another `run_bash ...` / `recall_history ...`, "
             "or provide the next concrete action plan (including `say \"...\"` if the user needs the result shown on screen). "
-            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan (optional: memory with entities/constraints/pin)."
+            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan (optional: memory with entities/constraints/pin, reflexes list of Tier 0.5 command lines)."
         )
         return await self._run_reflect_turn(
             prompt=bash_prompt,
@@ -319,9 +333,11 @@ class PostActionReflector:
         memory.record_usage(res.usage)
 
         memory_updates: dict[str, Any] = {}
+        reflexes: list[str] = []
         try:
             decision = parse_reflection_json(res.content)
             memory_updates = parse_memory_updates(res.content)
+            reflexes = parse_reflex_commands(res.content)
         except Exception as exc:
             if not res.content.strip() and res.reasoning_content:
                 decision = ReflectionDecision(
@@ -350,4 +366,5 @@ class PostActionReflector:
             messages_sent=len(messages),
             evicted_before_call=evicted,
             memory_updates=memory_updates,
+            reflexes=reflexes,
         )

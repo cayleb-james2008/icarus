@@ -282,6 +282,11 @@ class SharedKVCacheMemory32K:
 
         if total <= high_limit:
             return False
+        if (
+            self._last_reported_prompt_tokens is not None
+            and self._last_reported_prompt_tokens < int(self.input_budget * 0.85)
+        ):
+            return False
 
         pin_end = self._pinned_prefix_end_index()
 

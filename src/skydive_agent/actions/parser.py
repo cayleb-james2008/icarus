@@ -8,6 +8,7 @@ import shlex
 import sys
 
 from ..types import ActionCommand
+from .inline_splitter import split_chained_commands
 from .reflex_parser import parse_reflex_command_line
 
 _STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "done", "escalate", "plan"}
@@ -276,7 +277,9 @@ def parse_action_line(raw_line: str) -> ActionCommand | None:
             x, y = _parse_xy(rest[0], rest[1])
             args = {"x": x, "y": y}
             if verb == "click" and len(rest) >= 3:
-                args["button"] = rest[2].lower()
+                btn = rest[2].lower()
+                if btn in ("left", "right", "middle"):
+                    args["button"] = btn
             return ActionCommand(verb=verb, args=args, raw=line)
         if verb == "drag" and len(rest) >= 4:
             x1, y1 = _parse_xy(rest[0], rest[1])
@@ -408,8 +411,12 @@ class LineActionParser:
             if "calls>" in s and "</" in s:
                 self._dsml_buf = ""
             return out
-        cmd = parse_action_line(line)
-        return [cmd] if cmd is not None else []
+        out: list[ActionCommand] = []
+        for seg in split_chained_commands(line):
+            cmd = parse_action_line(seg)
+            if cmd is not None:
+                out.append(cmd)
+        return out
 
     def feed(self, chunk: str) -> list[ActionCommand]:
         self._buf += chunk

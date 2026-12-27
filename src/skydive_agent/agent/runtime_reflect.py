@@ -82,7 +82,7 @@ def should_trigger_slow_reflect(
     if any_overlay_only and not had_error and not fast_escalated:
         return False, "overlay_only"
 
-    if visual_diff_ratio is not None and visual_diff_ratio >= 0.012:
+    if visual_diff_ratio is not None and visual_diff_ratio >= 0.004:
         repeated_same_action = False
         cycle_len = 0
 

@@ -37,10 +37,11 @@ class ScreenFrame:
         b64 = base64.b64encode(self.jpeg_bytes).decode("ascii")
         return f"data:{self.mime_type};base64,{b64}"
 
-    def estimate_image_tokens(self, default_tokens: int = 900) -> int:
+    def estimate_image_tokens(self, default_tokens: int = 480) -> int:
+        cap = min(max(1, int(default_tokens)), 512)
         if self.width > 0 and self.height > 0:
-            return max(512, min(1600, (self.width * self.height) // 600))
-        return default_tokens
+            return max(256, min(cap, (self.width * self.height) // 2000))
+        return cap
 
 
 @dataclass(frozen=True)

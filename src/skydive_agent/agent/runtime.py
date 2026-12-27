@@ -153,6 +153,7 @@ class SkyDiveRuntime:
         self._last_visual_seq_seen: int = -1
         self._live_stream_notes: list[str] = []
         self._live_stream_frames: list[ScreenFrame] = []
+        self._deictic_context_frames: list[tuple[ScreenFrame, str]] = []
         self._live_stream_event = asyncio.Event()
         self._live_speech_event = asyncio.Event()
 
@@ -643,6 +644,15 @@ class SkyDiveRuntime:
             self.memory.append_assistant("Understood — stopped and will not resume the cancelled task.", tag="user_cancelled_ack")
         await self._emit("task.stopped", reason=reason)
 
+    def push_deictic_frames(self, items: list[tuple[ScreenFrame, str]]) -> None:
+        """Queue onset-aligned deictic frames with captions (never filtered by `min_ts`)."""
+        if not items:
+            return
+        self._deictic_context_frames.extend(items)
+        if len(self._deictic_context_frames) > 8:
+            self._deictic_context_frames = self._deictic_context_frames[-8:]
+        self._live_stream_event.set()
+
     async def submit_text(
         self,
         text: str,
@@ -667,8 +677,16 @@ class SkyDiveRuntime:
         self._early_instant_history.clear()
         self._live_stream_notes.clear()
         self._live_stream_frames.clear()
+        self._deictic_context_frames.clear()
         self._live_stream_event.clear()
         self._live_speech_event.clear()
+        if hasattr(self.reflex_bridge, "clear_all"):
+            self.reflex_bridge.clear_all()
+        try:
+            from .capability_binder import bind_goal_capabilities
+            bind_goal_capabilities(goal, self.reflex_bridge, self.working_memory)
+        except ImportError:
+            pass
         self._current_goal = goal
         self._state = "running"
         self.history.log_user_input(goal, source=source)
@@ -1035,6 +1053,7 @@ class SkyDiveRuntime:
         post_action_stale_note = ""
         recent_signatures: list[str] = []
         consecutive_waits = 0
+        last_step_was_wait = False
         from_reflect = False
         post_think_frames: list[ScreenFrame] = []
         final_status = "max_steps"
@@ -1042,7 +1061,9 @@ class SkyDiveRuntime:
 
         def _detect_cycle(sigs: list[str]) -> int:
             """Return cycle length (1, 2, or 3) if recent actions are repeating/oscillating, else 0."""
-            for k in (1, 2, 3):
+            if len(sigs) >= 3 and sigs[-1] == sigs[-2] == sigs[-3]:
+                return 1
+            for k in (2, 3):
                 if len(sigs) >= 2 * k and sigs[-k:] == sigs[-2 * k : -k]:
                     return k
             return 0
@@ -1142,8 +1163,12 @@ class SkyDiveRuntime:
                         + _FAST_OUTPUT
                     )
                 elif not from_reflect:
-                    # Fast closed-loop continuation: feed the freshly captured post-action screenshot
-                    # AND any chronological motion frames + live audio updates that arrived AFTER it!
+                    # Fast closed-loop continuation:
+                    # - Attach multi-frame bursts (max_frames=3) ONLY when previous step was pure `wait`
+                    #   OR explicit deictic context frames were queued (never filtered by `min_ts`).
+                    # - On normal GUI action steps (click/type/press/drag), attach ONLY the fresh post-action frame.
+                    deictic_items = list(self._deictic_context_frames)
+                    self._deictic_context_frames.clear()
                     live_frames = self._drain_live_frames(
                         label=f"live_step_{step}",
                         min_ts=pending_fast_frame.ts if pending_fast_frame is not None else None,
@@ -1154,7 +1179,24 @@ class SkyDiveRuntime:
                         live_frames.sort(key=lambda fr: (fr.ts, fr.seq))
                     pending_fast_frame = None
                     motion_note = ""
-                    if len(live_frames) >= 2:
+                    if deictic_items:
+                        had_live_motion = True
+                        deictic_frames = [fr for fr, _cap in deictic_items]
+                        attach_frame = deictic_frames[0]
+                        attach_extra_frames = deictic_frames[1:]
+                        if live_frames:
+                            latest_live = live_frames[-1]
+                            if not any(fr.seq == latest_live.seq for fr in deictic_frames):
+                                attach_extra_frames.append(latest_live)
+                        captions = [
+                            f"seq={fr.seq}@{fr.ts_str} ({cap})" if cap else f"seq={fr.seq}@{fr.ts_str}"
+                            for fr, cap in deictic_items
+                        ]
+                        motion_note = (
+                            f"Deictic context frames attached (chronological): {' -> '.join(captions)}. "
+                            "The final image is the current live screen.\n"
+                        )
+                    elif last_step_was_wait and len(live_frames) >= 2:
                         had_live_motion = True
                         attach_frame, attach_extra_frames = self._sample_motion_frames(live_frames, max_frames=3)
                         shown_frames = ([attach_frame] if attach_frame else []) + attach_extra_frames
@@ -1163,8 +1205,8 @@ class SkyDiveRuntime:
                             f"Motion sequence attached ({len(shown_frames)} chronological frames: {seq_desc}; "
                             "the last attached image is the current live screen).\n"
                         )
-                    elif len(live_frames) == 1:
-                        attach_frame = live_frames[0]
+                    elif live_frames:
+                        attach_frame = live_frames[-1]
                     else:
                         attach_frame = None
                     stream_notes = ""
@@ -1303,7 +1345,7 @@ class SkyDiveRuntime:
                             # - Wakes immediately (<1ms) when live speech arrives.
                             # - For visual animations, collects a compact multi-frame motion burst rather than aborting on 1 frame.
                             t_w0 = time.perf_counter()
-                            wait_ms = max(50, min(int(cmd.args.get("ms", 500)), 2500))
+                            wait_ms = max(50, min(int(cmd.args.get("ms", 500)), 1200))
                             if not self._live_speech_event.is_set() and not self._cancel_event.is_set():
                                 if not self._live_stream_frames and not self._live_stream_notes:
                                     self._live_stream_event.clear()
@@ -1378,12 +1420,19 @@ class SkyDiveRuntime:
                         raw_chunks.append(instant_clear.raw)
                         cmd_queue.put_nowait(instant_clear)
                     else:
-                        if self.decision_router is not None and not early_partial and not skip_fast_router_this_step:
+                        skip_router_for_goal = (not proactive_watch) and (step > 1 or len(goal) > 180)
+                        if (
+                            self.decision_router is not None
+                            and not early_partial
+                            and not skip_fast_router_this_step
+                            and not skip_router_for_goal
+                        ):
                             fast_plan = await self.decision_router.try_fast_turn(
                                 goal,
                                 attach_extra_frames[-1] if attach_extra_frames else attach_frame,
                                 is_proactive=proactive_watch,
                                 coord_space=self.cfg.agent.coord_space,
+                                step_index=step,
                             )
                             if fast_plan.router_hint and not fast_plan.handled:
                                 fast_user_text = f"{fast_user_text}\n{fast_plan.router_hint}"
@@ -1559,6 +1608,8 @@ class SkyDiveRuntime:
                 burst_action_results.extend(step_results)
 
                 step_signature = "|".join(r.command.raw.strip().lower() for r in step_results)
+                last_step_was_wait = is_pure_wait
+                diff_ratio: float | None = None
                 if is_pure_wait:
                     # Consecutive `wait` steps are normal when observing live motion; allow extended fast observation
                     # while frames are actively changing so slow reflection never interrupts mid-animation.
@@ -1582,7 +1633,7 @@ class SkyDiveRuntime:
                             diff_ratio = await asyncio.to_thread(
                                 self._visual_diff_ratio, prev_ref.jpeg_bytes, post_frame.jpeg_bytes
                             )
-                            repeated_same_action = diff_ratio < 0.012
+                            repeated_same_action = diff_ratio < 0.004
                             if not repeated_same_action:
                                 cycle_len = 0
                         else:
@@ -1641,6 +1692,8 @@ class SkyDiveRuntime:
                 if (
                     self.decision_router is not None
                     and self.cfg.agent.reflect_mode.lower() != "always"
+                    and fast_emitted_done
+                    and len(goal) <= 180
                     and not overlay_only
                     and not proactive_pure_speech
                     and not had_error
@@ -1674,6 +1727,7 @@ class SkyDiveRuntime:
                     had_error=had_error,
                     repeated_same_action=repeated_same_action,
                     cycle_len=cycle_len,
+                    visual_diff_ratio=diff_ratio,
                     fast_emitted_done=fast_emitted_done,
                     premature_done=premature_done,
                     verify_ok=verify_ok,
@@ -1857,6 +1911,8 @@ class SkyDiveRuntime:
                     decision = report.decision
                     if report.memory_updates:
                         apply_memory_updates(self.working_memory, report.memory_updates, source="system2")
+                    for rline in getattr(report, "reflexes", ()):
+                        self.reflex_bridge.dispatch_line(rline)
                     self._last_reflection = decision
                     self.history.log_reflection(
                         step,
@@ -1953,6 +2009,8 @@ class SkyDiveRuntime:
                         decision = report.decision
                         if report.memory_updates:
                             apply_memory_updates(self.working_memory, report.memory_updates, source="system2")
+                        for rline in getattr(report, "reflexes", ()):
+                            self.reflex_bridge.dispatch_line(rline)
                         self._last_reflection = decision
                         self.history.log_reflection(
                             step,
@@ -2009,6 +2067,17 @@ class SkyDiveRuntime:
                     "reflection_elapsed_ms": round(report.elapsed_ms, 1),
                     "reflection_usage": report.usage,
                 })
+
+                if decision.task_completed and self._live_stream_notes:
+                    decision = decision.model_copy(
+                        update={
+                            "task_completed": False,
+                            "should_continue": True,
+                            "next_action_plan": "New live audio/screen update arrived — inspect and handle it before finishing.",
+                        }
+                    )
+                    active_plan = decision.next_action_plan
+                    continue
 
                 if decision.task_completed:
                     # If the slow model returned `task_completed=true` WITH a user-facing `say "..."` in

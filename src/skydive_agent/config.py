@@ -100,13 +100,13 @@ class ContextConfig:
     reserve_output_tokens: int = 4096
     evict_high_ratio: float = 0.90
     rollover_idle_ratio: float = 0.85  # Proactive rollover + background KV re-prefill once model output stops
-    evict_target_ratio: float = 0.50  # Keep ~50% recent fast/slow interaction tail + compacted summary on rollover
+    evict_target_ratio: float = 0.25  # Keep ~25% recent fast/slow interaction tail + compacted summary on rollover
     pin_prefix_tokens: int = 0  # 0 = lock System Prompt only (optional >0 pins earliest N tokens)
     keep_initial_frame: bool = False  # False = avoid pinning stale hours-old screenshots in 7x24 sessions
     compact_evicted_summary: bool = True
     prefill_on_rollover: bool = True
     max_summary_chars: int = 3200
-    image_token_estimate: int = 900
+    image_token_estimate: int = 480
     runs_dir: str = "runs"
     persistent_desktop_memory: bool = True
     desktop_memory_id: str = "desktop"
