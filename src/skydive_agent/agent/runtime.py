@@ -61,6 +61,16 @@ _FAST_OUTPUT = (
     "Emit one command or a compact deterministic batch (e.g. type + press Enter), or a Tier 0.5 reflex/click_label line, "
     "or screen overlay lines followed by done, or `say \"...\"` + `done` (never output `noop` to a direct request). No thinking or prose."
 )
+_NO_EFFECT_CLICK_NOTE = (
+    " (NOTE: click caused NO visible screen change — likely missed or hit a non-interactive "
+    "image/background; click the actual interactive button/control instead)"
+)
+_BATCH_AUDIO_ALERT = "[NEW LIVE AUDIO ARRIVED DURING LAST BATCH — READ AND APPLY BEFORE SUBMITTING]"
+
+
+def _is_context_overflow_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return "exceed_context_size" in msg or "exceeds the available context size" in msg
 
 
 class SkyDiveRuntime:
@@ -1054,6 +1064,7 @@ class SkyDiveRuntime:
         recent_signatures: list[str] = []
         consecutive_waits = 0
         last_step_was_wait = False
+        pending_batch_audio_alert = False
         from_reflect = False
         post_think_frames: list[ScreenFrame] = []
         final_status = "max_steps"
@@ -1210,9 +1221,15 @@ class SkyDiveRuntime:
                     else:
                         attach_frame = None
                     stream_notes = ""
-                    if self._live_stream_notes:
-                        stream_notes = "Live stream updates:\n- " + "\n- ".join(self._live_stream_notes) + "\n"
+                    if self._live_stream_notes or pending_batch_audio_alert:
+                        note_items = (
+                            [_BATCH_AUDIO_ALERT, *self._live_stream_notes]
+                            if pending_batch_audio_alert
+                            else list(self._live_stream_notes)
+                        )
+                        stream_notes = "Live stream updates:\n- " + "\n- ".join(note_items) + "\n"
                         self._live_stream_notes.clear()
+                        pending_batch_audio_alert = False
                     self._live_speech_event.clear()
                     plan_line = f"Active plan from planner: {active_plan}\n" if active_plan else ""
                     res_frame = attach_extra_frames[-1] if attach_extra_frames else attach_frame
@@ -1254,9 +1271,15 @@ class SkyDiveRuntime:
                         )
                         post_think_frames = []
                     stream_notes = ""
-                    if self._live_stream_notes:
-                        stream_notes = "Live stream updates during planning:\n- " + "\n- ".join(self._live_stream_notes) + "\n"
+                    if self._live_stream_notes or pending_batch_audio_alert:
+                        note_items = (
+                            [_BATCH_AUDIO_ALERT, *self._live_stream_notes]
+                            if pending_batch_audio_alert
+                            else list(self._live_stream_notes)
+                        )
+                        stream_notes = "Live stream updates during planning:\n- " + "\n- ".join(note_items) + "\n"
                         self._live_stream_notes.clear()
+                        pending_batch_audio_alert = False
                     self._live_speech_event.clear()
                     recall_block = (
                         f"\nRecalled excerpts from {self.history.history_path}:\n{recalled_history}\n"
@@ -1415,6 +1438,7 @@ class SkyDiveRuntime:
 
                 worker = asyncio.create_task(executor_worker())
                 fast_plan = None
+                notes_before_step = len(self._live_stream_notes)
                 try:
                     if step == 1 and instant_clear:
                         raw_chunks.append(instant_clear.raw)
@@ -1472,17 +1496,31 @@ class SkyDiveRuntime:
                                 for cmd in parser.flush():
                                     cmd_queue.put_nowait(cmd)
                         else:
-                            async for delta in self.llm.stream_fast_action(action_messages):
-                                if self._cancel_event.is_set():
+                            for _ctx_attempt in range(2):
+                                try:
+                                    async for delta in self.llm.stream_fast_action(action_messages):
+                                        if self._cancel_event.is_set():
+                                            break
+                                        raw_chunks.append(delta)
+                                        for cmd in parser.feed(delta):
+                                            cmd_queue.put_nowait(cmd)
                                     break
-                                raw_chunks.append(delta)
-                                for cmd in parser.feed(delta):
-                                    cmd_queue.put_nowait(cmd)
+                                except Exception as _llm_exc:
+                                    if _ctx_attempt == 0 and _is_context_overflow_error(_llm_exc):
+                                        self.memory.force_evict(target_ratio=0.25)
+                                        action_messages = self.memory.messages()
+                                        raw_chunks.clear()
+                                        parser = LineActionParser()
+                                        print("[CONTEXT] Recovered from context overflow via force_evict; retrying step", flush=True)
+                                        continue
+                                    raise
                             if not self._cancel_event.is_set():
                                 for cmd in parser.flush():
                                     cmd_queue.put_nowait(cmd)
                     cmd_queue.put_nowait(None)
                     await worker
+                    if len(step_results) >= 4 and len(self._live_stream_notes) > notes_before_step:
+                        pending_batch_audio_alert = True
                 except BaseException:
                     worker.cancel()
                     await asyncio.gather(worker, return_exceptions=True)
@@ -1598,6 +1636,7 @@ class SkyDiveRuntime:
                         "(screen stream lagged behind your last action). Do NOT blindly repeat a toggle action "
                         "such as pressing space or clicking play/pause; emit `wait 600` and re-check first.\n"
                     )
+                raw_post_frame = post_frame
                 marker_pt: tuple[int, int] | None = None
                 if post_frame is not None and had_gui_action and not is_pure_wait:
                     post_frame, marker_pt = self._annotate_pointer_marker(
@@ -1610,6 +1649,10 @@ class SkyDiveRuntime:
                 step_signature = "|".join(r.command.raw.strip().lower() for r in step_results)
                 last_step_was_wait = is_pure_wait
                 diff_ratio: float | None = None
+                is_single_click_step = bool(step_results) and all(
+                    r.command.verb.lower() in ("click", "double_click") for r in step_results
+                )
+                prev_ref = attach_extra_frames[-1] if attach_extra_frames else attach_frame
                 if is_pure_wait:
                     # Consecutive `wait` steps are normal when observing live motion; allow extended fast observation
                     # while frames are actively changing so slow reflection never interrupts mid-animation.
@@ -1627,12 +1670,12 @@ class SkyDiveRuntime:
                         if len(recent_signatures) > 8:
                             recent_signatures = recent_signatures[-8:]
                     cycle_len = _detect_cycle(recent_signatures) if had_gui_action else 0
+                    if (cycle_len > 0 or is_single_click_step) and prev_ref is not None and raw_post_frame is not None:
+                        diff_ratio = await asyncio.to_thread(
+                            self._visual_diff_ratio, prev_ref.jpeg_bytes, raw_post_frame.jpeg_bytes
+                        )
                     if cycle_len > 0:
-                        prev_ref = attach_extra_frames[-1] if attach_extra_frames else attach_frame
-                        if prev_ref is not None and post_frame is not None:
-                            diff_ratio = await asyncio.to_thread(
-                                self._visual_diff_ratio, prev_ref.jpeg_bytes, post_frame.jpeg_bytes
-                            )
+                        if diff_ratio is not None:
                             repeated_same_action = diff_ratio < 0.004
                             if not repeated_same_action:
                                 cycle_len = 0
@@ -1640,6 +1683,13 @@ class SkyDiveRuntime:
                             repeated_same_action = True
                     else:
                         repeated_same_action = False
+                no_effect_click = (
+                    is_single_click_step
+                    and prev_ref is not None
+                    and raw_post_frame is not None
+                    and diff_ratio is not None
+                    and diff_ratio < 0.002
+                )
 
                 fast_emitted_done = any(r.command.verb == "done" for r in step_results)
                 fast_stopped = (
@@ -1660,6 +1710,8 @@ class SkyDiveRuntime:
                     )
                     if marker_pt is not None:
                         summary += f" (red crosshair marks exact landing point {marker_pt[0]}, {marker_pt[1]})"
+                    if no_effect_click:
+                        summary += _NO_EFFECT_CLICK_NOTE
                     pending_fast_summary = summary
                     from_reflect = False
                     all_steps.append({
@@ -1799,6 +1851,8 @@ class SkyDiveRuntime:
                     )
                     if marker_pt is not None:
                         summary += f" (red crosshair marks exact landing point {marker_pt[0]}, {marker_pt[1]})"
+                    if no_effect_click:
+                        summary += _NO_EFFECT_CLICK_NOTE
                     pending_fast_summary = summary
                     from_reflect = False
                     continue
@@ -1883,22 +1937,31 @@ class SkyDiveRuntime:
                 try:
                     await self._emit("reflection.started", step=step, reason=reflect_reason)
                     with smart_reflect_token_guard(getattr(self.llm, "cfg", None), self.cfg.agent.reflect_mode):
-                        report = await run_cancellable_reflect(
-                            self.reflector.evaluate(
-                                coord_space=self.cfg.agent.coord_space,
-                                goal=goal,
-                                step=step,
-                                action_results=burst_action_results,
-                                memory=self.memory,
-                                post_action_frame=post_frame,
-                                history_path=str(self.history.history_path),
-                                loop_note=loop_note,
-                                frame_warning=post_action_stale_note,
-                                history_bounds=self.history.time_bounds(),
-                                session_index=self.history.session_index(),
-                            ),
-                            self._cancel_event,
-                        )
+                        for _ctx_attempt in range(2):
+                            try:
+                                report = await run_cancellable_reflect(
+                                    self.reflector.evaluate(
+                                        coord_space=self.cfg.agent.coord_space,
+                                        goal=goal,
+                                        step=step,
+                                        action_results=burst_action_results,
+                                        memory=self.memory,
+                                        post_action_frame=post_frame,
+                                        history_path=str(self.history.history_path),
+                                        loop_note=loop_note,
+                                        frame_warning=post_action_stale_note,
+                                        history_bounds=self.history.time_bounds(),
+                                        session_index=self.history.session_index(),
+                                    ),
+                                    self._cancel_event,
+                                )
+                                break
+                            except Exception as _ref_exc:
+                                if _ctx_attempt == 0 and _is_context_overflow_error(_ref_exc):
+                                    self.memory.force_evict(target_ratio=0.25)
+                                    print("[CONTEXT] Recovered from context overflow via force_evict; retrying step", flush=True)
+                                    continue
+                                raise
                     burst_action_results = []
                     burst_steps = 0
                     recent_signatures.clear()

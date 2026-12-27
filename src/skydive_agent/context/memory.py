@@ -92,6 +92,7 @@ class SharedKVCacheMemory32K:
         self._last_prefill_ms: float | None = None
         self._archived_lines: list[str] = []
         self._last_reported_prompt_tokens: int | None = None
+        self._tokens_added_since_report: int = 0
         self._last_cached_tokens: int | None = None
 
     @property
@@ -139,6 +140,7 @@ class SharedKVCacheMemory32K:
         self._eviction_events = 0
         self._prefix_epoch += 1
         self._last_reported_prompt_tokens = None
+        self._tokens_added_since_report = 0
         self._last_cached_tokens = None
 
     def record_usage(self, usage: dict[str, Any] | None) -> None:
@@ -147,6 +149,7 @@ class SharedKVCacheMemory32K:
         pt = usage.get("prompt_tokens")
         if isinstance(pt, int) and pt > 0:
             self._last_reported_prompt_tokens = pt
+            self._tokens_added_since_report = 0
         details = usage.get("prompt_tokens_details")
         if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int):
             self._last_cached_tokens = details["cached_tokens"]
@@ -205,20 +208,22 @@ class SharedKVCacheMemory32K:
         Returns True if a 32K block compaction/eviction occurred."""
         if self._turns and self._turns[-1].role == "user":
             # Keep strict alternation if a previous turn was interrupted before assistant replied.
-            self._turns.append(MemoryTurn(role="assistant", text="(interrupted before reply)", tag="interrupted"))
+            interrupted = MemoryTurn(role="assistant", text="(interrupted before reply)", tag="interrupted")
+            self._turns.append(interrupted)
+            self._tokens_added_since_report += self._turn_tokens(interrupted)
         stamp = format_ts(ts)
         stamped = text if text.startswith("[") else f"[{stamp}] {text}"
-        self._turns.append(
-            MemoryTurn(
-                role="user",
-                text=stamped,
-                frame=frame,
-                extra_frames=list(extra_frames or []),
-                ts=ts if ts is not None else time.time(),
-                tag=tag,
-                pinned=pinned,
-            )
+        turn = MemoryTurn(
+            role="user",
+            text=stamped,
+            frame=frame,
+            extra_frames=list(extra_frames or []),
+            ts=ts if ts is not None else time.time(),
+            tag=tag,
+            pinned=pinned,
         )
+        self._turns.append(turn)
+        self._tokens_added_since_report += self._turn_tokens(turn)
         if (frame is not None or extra_frames) and getattr(self.cfg, "max_retained_images", 0) > 0:
             # Hysteresis block pruning: keep prefix KV-cache immutable across turns!
             # Only prune oldest image turns in one batch once we exceed high-water mark.
@@ -232,9 +237,9 @@ class SharedKVCacheMemory32K:
 
     def append_assistant(self, text: str, *, tag: str = "", ts: float | None = None) -> None:
         """Append an assistant reply directly after the user message it answered (pure append, no prefix mutation)."""
-        self._turns.append(
-            MemoryTurn(role="assistant", text=text, frame=None, ts=ts if ts is not None else time.time(), tag=tag)
-        )
+        turn = MemoryTurn(role="assistant", text=text, frame=None, ts=ts if ts is not None else time.time(), tag=tag)
+        self._turns.append(turn)
+        self._tokens_added_since_report += self._turn_tokens(turn)
 
     def _build_compaction_pair(self) -> list[MemoryTurn]:
         max_chars = max(400, self.cfg.max_summary_chars)
@@ -277,17 +282,19 @@ class SharedKVCacheMemory32K:
         """
         sys_tokens = estimate_text_tokens(self.system_prompt)
         total = sys_tokens + sum(self._turn_tokens(t) for t in self._turns)
-        high_limit = int(self.input_budget * self.cfg.evict_high_ratio)
+        reported_est = (
+            self._last_reported_prompt_tokens + self._tokens_added_since_report
+            if self._last_reported_prompt_tokens is not None
+            else 0
+        )
+        effective_total = max(total, reported_est)
+        trigger_limit = int(self.input_budget * 0.85)
         target_limit = int(self.input_budget * self.cfg.evict_target_ratio)
 
-        if total <= high_limit:
-            return False
-        if (
-            self._last_reported_prompt_tokens is not None
-            and self._last_reported_prompt_tokens < int(self.input_budget * 0.85)
-        ):
+        if effective_total < trigger_limit:
             return False
 
+        driven_by_reported = reported_est > total
         pin_end = self._pinned_prefix_end_index()
 
         # Remove previous compaction summary pair (if present right at `pin_end`) before recalculating
@@ -303,7 +310,11 @@ class SharedKVCacheMemory32K:
         idx = pin_end
         # Never evict the newest user turn (at len - 1); always pop matched (user, assistant) pairs to preserve alternation.
         keep_tail = 1
-        while total > target_limit and idx + 2 <= len(self._turns) - keep_tail:
+        unpinned_avail = max(0, len(self._turns) - pin_end - keep_tail)
+        min_evict_turns = max(2, (unpinned_avail + 1) // 2) if driven_by_reported else 0
+        while (
+            total > target_limit or (driven_by_reported and len(evicted_objs) < min_evict_turns)
+        ) and idx + 2 <= len(self._turns) - keep_tail:
             t = self._turns[idx]
             if t.role == "user" and self._turns[idx + 1].role == "assistant":
                 pair = self._turns[idx : idx + 2]
@@ -327,6 +338,65 @@ class SharedKVCacheMemory32K:
 
         self._evicted_turns += len(evicted_objs)
         self._eviction_events += 1
+        self._prefix_epoch += 1
+        self._needs_prefill = True
+        self._last_reported_prompt_tokens = None
+        self._tokens_added_since_report = 0
+        return True
+
+    def force_evict(self, target_ratio: float = 0.25) -> bool:
+        """Immediately compact oldest unpinned `(user, assistant)` pairs down to `target_ratio` of `input_budget`.
+
+        Prunes old images first when needed, preserves strict `user -> assistant` alternation,
+        never evicts the trailing `user` message, and resets server-reported token counters.
+        """
+        clamped_ratio = max(0.05, min(float(target_ratio), 0.9))
+        target_limit = int(self.input_budget * clamped_ratio)
+        pruned = self.prune_old_images(keep_latest_turns=2)
+
+        sys_tokens = estimate_text_tokens(self.system_prompt)
+        total = sys_tokens + sum(self._turn_tokens(t) for t in self._turns)
+        pin_end = self._pinned_prefix_end_index()
+
+        if (
+            pin_end + 1 < len(self._turns)
+            and self._turns[pin_end].tag == "compaction_summary_user"
+            and self._turns[pin_end + 1].tag == "compaction_summary_assistant"
+        ):
+            total -= self._turn_tokens(self._turns[pin_end]) + self._turn_tokens(self._turns[pin_end + 1])
+            del self._turns[pin_end : pin_end + 2]
+
+        evicted_objs: list[MemoryTurn] = []
+        idx = pin_end
+        keep_tail = 1 if (self._turns and self._turns[-1].role == "user") else 2
+        unpinned_avail = max(0, len(self._turns) - pin_end - keep_tail)
+        min_evict_turns = max(2, (unpinned_avail + 1) // 2) if unpinned_avail >= 2 else 0
+        while (total > target_limit or len(evicted_objs) < min_evict_turns) and idx + 2 <= len(self._turns) - keep_tail:
+            t = self._turns[idx]
+            if t.role == "user" and self._turns[idx + 1].role == "assistant":
+                pair = self._turns[idx : idx + 2]
+                total -= self._turn_tokens(pair[0]) + self._turn_tokens(pair[1])
+                del self._turns[idx : idx + 2]
+                evicted_objs.extend(pair)
+            else:
+                break
+
+        self._last_reported_prompt_tokens = None
+        self._tokens_added_since_report = 0
+
+        if not evicted_objs and not pruned:
+            return False
+
+        if evicted_objs:
+            if self.cfg.compact_evicted_summary:
+                for turn in evicted_objs:
+                    self._archived_lines.append(_compact_turn_snippet(turn))
+                if len(self._archived_lines) > 200:
+                    self._archived_lines = self._archived_lines[-200:]
+                self._turns[pin_end:pin_end] = self._build_compaction_pair()
+            self._evicted_turns += len(evicted_objs)
+            self._eviction_events += 1
+
         self._prefix_epoch += 1
         self._needs_prefill = True
         return True
@@ -439,6 +509,8 @@ class SharedKVCacheMemory32K:
         self._eviction_events += 1
         self._prefix_epoch += 1
         self._needs_prefill = True
+        self._last_reported_prompt_tokens = None
+        self._tokens_added_since_report = 0
         return True
 
     def messages(self) -> list[dict[str, Any]]:
