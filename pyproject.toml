@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "skydive-agent"
 version = "0.2.1"
-description = "Skydive-Agent: 7x24 real-time voice & vision computer-use desktop agent with cross-app long-horizon memory"
+description = "Icarus — 100% local real-time voice & vision desktop assistant for Linux/Wayland/Hyprland (built on MiniSkydive)"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"
@@ -27,6 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+voice = ["kokoro-onnx>=0.4"]
 
 [project.scripts]
 skydive-agent = "skydive_agent.cli:main"

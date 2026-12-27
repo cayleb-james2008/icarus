@@ -23,7 +23,7 @@ from typing import Any
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -43,7 +43,9 @@ from ..audio.asr import (
     normalize_local_asr_profile,
 )
 from ..config import AppConfig, sanitize_ascii_field
+from ..audio.kokoro_tts import DEFAULT_VOICE as KOKORO_DEFAULT_VOICE, KokoroSynthesizer
 from ..context.history_store import HistoryStore, frame_retention_from_config
+from ..decision import SkydiveDecisionRouter
 from ..llm.realtime_bridge import resolve_realtime_provider
 from .console_ui import CONSOLE_HTML
 from .security import LocalOriginGuard
@@ -98,6 +100,7 @@ class SessionManager:
                     frame_retention=frame_retention_from_config(cfg.context),
                 ),
                 frame_provider=self.base._frame_provider,
+                decision_router=getattr(self.base, "decision_router", None),
             )
             self._sessions[sid] = rt
         return rt
@@ -179,18 +182,32 @@ def _is_loopback_request(req: Request) -> bool:
 
 
 def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None = None) -> Starlette:
-    rt = runtime or SkyDiveRuntime(cfg)
+    decision_router = getattr(runtime, "decision_router", None) if runtime is not None else SkydiveDecisionRouter.from_env()
+    rt = runtime or SkyDiveRuntime(cfg, decision_router=decision_router)
     set_default_display_target(rt.cfg.agent.display_target)
     sessions = SessionManager(rt)
+    kokoro = KokoroSynthesizer()
 
     @asynccontextmanager
     async def lifespan(_app: Starlette):
         if hasattr(rt.asr, "prewarm"):
             asyncio.create_task(_safe_prewarm(rt.asr))
+        if kokoro.available:
+            asyncio.create_task(asyncio.to_thread(kokoro.prewarm))
+        if getattr(rt, "decision_router", None) is not None:
+            asyncio.create_task(_safe_warmup_decision(rt.decision_router, rt))
         try:
             yield
         finally:
+            if getattr(rt, "decision_router", None) is not None:
+                await rt.decision_router.aclose()
             await sessions.aclose_all()
+
+    async def _safe_warmup_decision(router: SkydiveDecisionRouter, base_rt: SkyDiveRuntime) -> None:
+        try:
+            await router.warmup_all(base_rt.llm, base_rt.memory.system_prompt)
+        except Exception as exc:
+            print(f"[DECISION] Startup warmup warning: {exc}", flush=True)
 
     async def _safe_prewarm(asr_obj: Any) -> None:
         try:
@@ -771,8 +788,57 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             await sess.interrupt_tts("api_tts_stop")
         return JSONResponse({"ok": True})
 
+    async def tts_voices(_req: Request) -> JSONResponse:
+        return JSONResponse({
+            "available": kokoro.available,
+            "voice": rt.cfg.tts.voice or KOKORO_DEFAULT_VOICE,
+            "voices": kokoro.list_curated_voices(),
+        })
+
+    async def tts_set_voice(req: Request) -> JSONResponse:
+        body = await req.json()
+        voice = str(body.get("voice") or "").strip()
+        allowed = {v["id"] for v in kokoro.list_curated_voices()}
+        if voice not in allowed:
+            return JSONResponse({"ok": False, "error": "unknown voice"}, status_code=400)
+        rt.cfg.tts.voice = voice
+        return JSONResponse({"ok": True, "voice": voice})
+
+    async def tts_stream(req: Request) -> Response:
+        if not kokoro.available:
+            return JSONResponse({"error": "kokoro model not installed"}, status_code=503)
+        body = await req.json()
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return JSONResponse({"error": "empty text"}, status_code=400)
+        voice = str(body.get("voice") or rt.cfg.tts.voice or KOKORO_DEFAULT_VOICE)
+        speed = float(body.get("speed") or rt.cfg.tts.rate or 1.05)
+
+        def _gen():
+            for chunk in kokoro.stream_pcm_24k(text, voice=voice, speed=speed):
+                yield chunk
+
+        return StreamingResponse(_gen(), media_type="audio/pcm;rate=24000")
+
+    async def decision_status(_req: Request) -> JSONResponse:
+        router = getattr(rt, "decision_router", None)
+        if router is None:
+            return JSONResponse({"enabled": False})
+        data = await router.status()
+        data["enabled"] = True
+        return JSONResponse(data)
+
+    ui_dist = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "linux", "hypr_ui", "web", "dist"))
+    ui_routes: list[Any] = []
+    if os.path.isdir(ui_dist):
+        from starlette.staticfiles import StaticFiles
+        from starlette.routing import Mount
+
+        ui_routes.append(Mount("/ui", app=StaticFiles(directory=ui_dist, html=True), name="skydive-ui"))
+
     app = Starlette(
         routes=[
+            *ui_routes,
             Route("/console", console_page, methods=["GET"]),
             Route("/phone", console_page, methods=["GET"]),
             Route("/health", health, methods=["GET"]),
@@ -785,6 +851,10 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             Route("/v1/asr/models", get_asr_models, methods=["GET"]),
             Route("/v1/asr/models/select", select_asr_model, methods=["POST"]),
             Route("/v1/tts/stop", stop_tts, methods=["POST"]),
+            Route("/v1/tts/voices", tts_voices, methods=["GET"]),
+            Route("/v1/tts/voice", tts_set_voice, methods=["POST"]),
+            Route("/v1/tts/stream", tts_stream, methods=["POST"]),
+            Route("/v1/decision/status", decision_status, methods=["GET"]),
             Route("/v1/config", get_config, methods=["GET"]),
             Route("/v1/config", update_config, methods=["POST"]),
             Route("/v1/sessions", list_sessions, methods=["GET"]),

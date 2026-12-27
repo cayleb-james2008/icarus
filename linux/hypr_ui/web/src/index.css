@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/GeistMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/GeistMono-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --surface: rgba(15, 17, 23, 0.88);
+  --surface-raised: rgba(24, 28, 37, 0.94);
+  --hairline: rgba(255, 255, 255, 0.11);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --ink: #f3f4f6;
+  --ink-2: #a1a8b6;
+  --ink-3: #717988;
+  --ink-button: #f3f4f6;
+  --ink-button-fg: #111318;
+  --blue: #38bdf8;
+  --dot-green: #34d399;
+  --dot-amber: #fbbf24;
+  --unread: #f87171;
+  --elev-lift: 0 12px 32px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+}
+
+@theme inline {
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-blue: var(--blue);
+  --color-dot-green: var(--dot-green);
+  --color-dot-amber: var(--dot-amber);
+  --color-unread: var(--unread);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+html,
+body,
+#root {
+  background: transparent !important;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input {
+  user-select: text;
+  caret-color: var(--blue);
+}
+
+input::selection {
+  background: rgba(56, 189, 248, 0.28);
+  color: var(--ink);
+}
+
+.skydive-glass {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--specular), 0 8px 20px rgba(0, 0, 0, 0.36);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

@@ -240,6 +240,13 @@ class UnifiedDualModeLLM:
         except ValueError:
             return False
 
+    def _is_local_llama_server(self) -> bool:
+        try:
+            host = (urlparse((self.cfg.base_url or "").strip()).hostname or "").lower()
+            return host in ("127.0.0.1", "localhost", "::1")
+        except ValueError:
+            return False
+
     def build_fast_action_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.cfg.model,
@@ -248,6 +255,9 @@ class UnifiedDualModeLLM:
             "stream_options": {"include_usage": True},
             "max_tokens": self.cfg.action_max_tokens,
         }
+        if self._is_local_llama_server():
+            payload["cache_prompt"] = True
+            payload["id_slot"] = 0
         if self._is_kimi_endpoint():
             payload["reasoning_effort"] = self.cfg.fast_reasoning_effort
             return payload
@@ -259,6 +269,9 @@ class UnifiedDualModeLLM:
             template_kwargs: dict[str, Any] = {"enable_thinking": False}
             if self.cfg.dialect.lower() == "deepseek":
                 template_kwargs["thinking_mode"] = "chat"
+            else:
+                # Qwen4 llama-server expects top-level `reasoning_effort: "off"` (never "medium").
+                payload["reasoning_effort"] = "off"
             payload["chat_template_kwargs"] = template_kwargs
         return payload
 
@@ -270,6 +283,9 @@ class UnifiedDualModeLLM:
             "max_tokens": self.cfg.reflect_max_tokens,
             "response_format": {"type": "json_object"},
         }
+        if self._is_local_llama_server():
+            payload["cache_prompt"] = True
+            payload["id_slot"] = 0
         if self._is_kimi_endpoint():
             payload["reasoning_effort"] = self.cfg.reflect_reasoning_effort
             return payload
@@ -295,6 +311,33 @@ class UnifiedDualModeLLM:
                 payload["reasoning_effort"] = self.cfg.reflect_reasoning_effort
             payload["chat_template_kwargs"] = template_kwargs
         return payload
+
+    async def warmup_system_prompt(self, system_prompt: str) -> float | None:
+        """Prefill the immutable system prompt into slot 0 KV cache on local llama-server."""
+        if not self._is_local_llama_server():
+            return None
+        from ..decision.gpu_arbiter import gpu_slot
+        t0 = time.perf_counter()
+        payload = {
+            "model": self.cfg.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": "Ready."},
+            ],
+            "max_tokens": 1,
+            "temperature": 0.0,
+            "reasoning_effort": "off",
+            "cache_prompt": True,
+            "id_slot": 0,
+        }
+        try:
+            async with gpu_slot():
+                resp = await self._client.post(self._endpoint(), headers=self._headers(), json=payload, timeout=90.0)
+            if resp.status_code == 200:
+                return round((time.perf_counter() - t0) * 1000.0, 1)
+        except Exception:
+            return None
+        return None
 
     async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
         await self._ensure_dedup_probe()

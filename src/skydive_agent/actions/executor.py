@@ -835,6 +835,12 @@ def make_platform_executor(
 
         return WindowsExecutor(coord_space=coord_space, display_target=eff_dt)
     if resolved == "linux":
+        import os
+
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("WAYLAND_DISPLAY"):
+            from .hypr_executor import HyprlandExecutor
+
+            return HyprlandExecutor(coord_space=coord_space, display_target=eff_dt)
         from .linux_executor import LinuxExecutor
 
         return LinuxExecutor(coord_space=coord_space, display_target=eff_dt)

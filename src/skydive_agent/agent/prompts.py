@@ -47,7 +47,8 @@ _PLATFORM_PROMPT_PROFILES: dict[str, dict[str, str]] = {
         "platform_tips": (
             'Linux tips: use `open_app "App Name"` directly instead of desktop launcher shortcuts; '
             "use `ctrl+...` shortcuts (not `cmd+...`); "
-            'use `open_url "https://..."` directly to navigate to a URL instead of clicking the address bar and typing. '
+            'use `open_url "https://..."` directly to navigate to a URL instead of clicking the address bar and typing; '
+            "for file, git, code, log, window-management (`hyprctl`), or system tasks, emit `escalate` so the Slow Planner uses `run_bash` (HybridCUA) instead of multi-step GUI clicking. "
             "Keep `wait` short (300–1500 ms)."
         ),
         "overlay_surface_rule": "directly on the transparent screen overlay — do NOT open external drawing or notes apps,",

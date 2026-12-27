@@ -61,8 +61,10 @@ class SkyDiveRuntime:
         history: HistoryStore | None = None,
         frame_provider: Callable[[int], ScreenFrame] | None = None,
         fresh_frame_provider: Callable[[int], ScreenFrame | Awaitable[ScreenFrame] | None] | None = None,
+        decision_router: Any | None = None,
     ):
         self.cfg = cfg or AppConfig()
+        self.decision_router = decision_router
         if history is not None:
             self.history: HistoryStore = history
         elif self.cfg.context.persistent_desktop_memory:
@@ -1299,20 +1301,66 @@ class SkyDiveRuntime:
                             await self._emit("assistant.reply", step=step, source="fast", text=str(cmd.args["text"]).strip())
 
                 worker = asyncio.create_task(executor_worker())
+                fast_plan = None
                 try:
                     if step == 1 and instant_clear:
                         raw_chunks.append(instant_clear.raw)
                         cmd_queue.put_nowait(instant_clear)
                     else:
-                        async for delta in self.llm.stream_fast_action(action_messages):
-                            if self._cancel_event.is_set():
-                                break
-                            raw_chunks.append(delta)
-                            for cmd in parser.feed(delta):
-                                cmd_queue.put_nowait(cmd)
-                        if not self._cancel_event.is_set():
-                            for cmd in parser.flush():
-                                cmd_queue.put_nowait(cmd)
+                        if step == 1 and self.decision_router is not None and not early_partial:
+                            fast_plan = await self.decision_router.try_fast_turn(
+                                goal,
+                                attach_extra_frames[-1] if attach_extra_frames else attach_frame,
+                                is_proactive=proactive_watch,
+                                coord_space=self.cfg.agent.coord_space,
+                            )
+                            if fast_plan.router_hint and not fast_plan.handled:
+                                fast_user_text = f"{fast_user_text}\n{fast_plan.router_hint}"
+                                if action_messages and isinstance(action_messages[-1].get("content"), list):
+                                    action_messages = [
+                                        *action_messages[:-1],
+                                        {
+                                            **action_messages[-1],
+                                            "content": [*action_messages[-1]["content"], {"type": "text", "text": fast_plan.router_hint}],
+                                        },
+                                    ]
+                        if fast_plan is not None and fast_plan.handled:
+                            await self._emit(
+                                "decision.fast_path",
+                                step=step,
+                                tier=fast_plan.tier,
+                                route=fast_plan.route,
+                                risk=fast_plan.risk,
+                                elapsed_ms=fast_plan.elapsed_ms,
+                                reason=fast_plan.reason,
+                            )
+                            if fast_plan.direct_reflex_done:
+                                raw_line = "\n".join(fast_plan.command_lines) + "\n"
+                                raw_chunks.append(raw_line)
+                                step_results.append(
+                                    ActionResult(
+                                        command=ActionCommand(verb="done", args={"text": fast_plan.reason}, raw=fast_plan.command_lines[0]),
+                                        ok=True,
+                                        elapsed_ms=fast_plan.elapsed_ms,
+                                    )
+                                )
+                            else:
+                                joined = "\n".join(fast_plan.command_lines) + "\n"
+                                raw_chunks.append(joined)
+                                for cmd in parser.feed(joined):
+                                    cmd_queue.put_nowait(cmd)
+                                for cmd in parser.flush():
+                                    cmd_queue.put_nowait(cmd)
+                        else:
+                            async for delta in self.llm.stream_fast_action(action_messages):
+                                if self._cancel_event.is_set():
+                                    break
+                                raw_chunks.append(delta)
+                                for cmd in parser.feed(delta):
+                                    cmd_queue.put_nowait(cmd)
+                            if not self._cancel_event.is_set():
+                                for cmd in parser.flush():
+                                    cmd_queue.put_nowait(cmd)
                     cmd_queue.put_nowait(None)
                     await worker
                 except BaseException:
@@ -1554,6 +1602,21 @@ class SkyDiveRuntime:
                             elapsed_ms=round(cleanup.elapsed_ms, 1),
                         )
                     needs_reflect = False
+
+                if (
+                    needs_reflect
+                    and self.decision_router is not None
+                    and self.cfg.agent.reflect_mode.lower() != "always"
+                    and not had_error
+                    and not fast_escalated
+                    and not repeated_same_action
+                    and post_frame is not None
+                ):
+                    summary_v = "; ".join(f"{r.command.raw} -> {'OK' if r.ok else r.error}" for r in burst_action_results[-3:])
+                    skip_ref, v_ms, v_note = await self.decision_router.try_fast_verify(goal, summary_v, post_frame)
+                    if skip_ref:
+                        needs_reflect = False
+                        await self._emit("decision.fast_verify", step=step, elapsed_ms=v_ms, note=v_note)
 
                 if not needs_reflect:
                     all_steps.append({

@@ -644,6 +644,7 @@ class SkydiveAppSession:
             ),
             frame_provider=self._provide_latest_frame,
             fresh_frame_provider=self._capture_fresh_frame,
+            decision_router=getattr(base_runtime, "decision_router", None),
         )
         self.runtime.on_event(self._on_runtime_event)
 
