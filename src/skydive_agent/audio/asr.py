@@ -19,6 +19,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 import numpy as np
 
+from .asr_timestamps import build_parakeet_recognizer, decode_with_metadata
 from ..config import ASRConfig
 
 _SENSEVOICE_FILES = ("tokens.txt", "model.int8.onnx")
@@ -67,6 +68,28 @@ LOCAL_ASR_PROFILES: dict[str, dict[str, Any]] = {
         ),
         "description": "Stronger English technical terminology & 99-language recognition on local CPU ONNX.",
     },
+    "parakeet-tdt-110m": {
+        "id": "parakeet-tdt-110m",
+        "title": "Parakeet-TDT-110m-en int8 (Fastest English + Exact Word Durations)",
+        "kind": "nemo_transducer",
+        "subdir": "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8",
+        "bundled": False,
+        "approx_mb": 133,
+        "files": ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"),
+        "mirrors": (),
+        "description": "Fast CPU English transducer (~21ms warm decode) with exact token timestamps and durations.",
+    },
+    "parakeet-tdt-0.6b-v2": {
+        "id": "parakeet-tdt-0.6b-v2",
+        "title": "Parakeet-TDT-0.6b-v2 int8 (High-Accuracy English + Exact Word Durations)",
+        "kind": "nemo_transducer",
+        "subdir": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
+        "bundled": False,
+        "approx_mb": 407,
+        "files": ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"),
+        "mirrors": (),
+        "description": "Higher-accuracy English NeMo transducer (~63ms warm decode) with exact token timestamps and durations.",
+    },
 }
 
 REMOTE_ASR_PRESETS: list[dict[str, str]] = [
@@ -111,6 +134,10 @@ def normalize_local_asr_profile(profile: str | None) -> str:
         "paraformer": "paraformer-zh",
         "paraformer-bilingual": "paraformer-zh",
         "whisper": "whisper-small",
+        "parakeet": "parakeet-tdt-110m",
+        "parakeet-tdt": "parakeet-tdt-110m",
+        "parakeet-110m": "parakeet-tdt-110m",
+        "parakeet-0.6b": "parakeet-tdt-0.6b-v2",
     }
     p = aliases.get(p, p)
     return p if p in LOCAL_ASR_PROFILES else "sensevoice-small"
@@ -159,6 +186,9 @@ def resolve_local_asr_profile_dir(profile: str = "sensevoice-small", configured:
             candidates.append(res_models)
             break
     default_dir = default_local_asr_models_root() / subdir
+    share_dir = Path.home() / ".local" / "share" / "skydive-agent" / "models" / subdir
+    if share_dir not in candidates:
+        candidates.append(share_dir)
     candidates.append(default_dir)
     for cand in candidates:
         if all((cand / f).is_file() and (cand / f).stat().st_size > 0 for f in req_files):
@@ -358,6 +388,12 @@ class ASREvent:
     text: str
     is_final: bool = True
     elapsed_ms: float = 0.0
+    tokens: tuple[str, ...] = ()
+    timestamps: tuple[float, ...] = ()
+    durations: tuple[float, ...] = ()
+    event: str = ""
+    emotion: str = ""
+    lang: str = ""
 
 
 @runtime_checkable
@@ -428,6 +464,8 @@ class LocalSenseVoiceASR:
                     num_threads=threads,
                     debug=False,
                 )
+            elif kind == "nemo_transducer":
+                rec = build_parakeet_recognizer(sherpa_onnx, model_dir, num_threads=threads)
             elif kind == "whisper":
                 rec = sherpa_onnx.OfflineRecognizer.from_whisper(
                     encoder=str(model_dir / "small-encoder.int8.onnx"),
@@ -456,24 +494,36 @@ class LocalSenseVoiceASR:
             )
             return self._recognizer
 
-    def _transcribe_sync(self, pcm: bytes, rate: int) -> str:
+    def _transcribe_with_meta_sync(self, pcm: bytes, rate: int) -> tuple[str, dict[str, Any]]:
         if len(pcm) < 320:
-            return ""
+            return "", {}
         rec = self._ensure_loaded_sync()
         samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
         with self._lock:
-            stream = rec.create_stream()
-            stream.accept_waveform(rate, samples)
-            rec.decode_stream(stream)
-            return clean_asr_transcript(str(stream.result.text or ""))
+            raw_text, meta = decode_with_metadata(rec, samples, rate)
+            return clean_asr_transcript(raw_text), meta
+
+    def _transcribe_sync(self, pcm: bytes, rate: int) -> str:
+        text, _ = self._transcribe_with_meta_sync(pcm, rate)
+        return text
 
     async def prewarm(self) -> None:
         await asyncio.to_thread(self._ensure_loaded_sync)
 
     async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
         t0 = time.perf_counter()
-        text = await asyncio.to_thread(self._transcribe_sync, pcm, rate)
-        return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+        text, meta = await asyncio.to_thread(self._transcribe_with_meta_sync, pcm, rate)
+        return ASREvent(
+            text=text,
+            is_final=True,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            tokens=tuple(meta.get("tokens") or ()),
+            timestamps=tuple(meta.get("timestamps") or ()),
+            durations=tuple(meta.get("durations") or ()),
+            event=str(meta.get("event") or ""),
+            emotion=str(meta.get("emotion") or ""),
+            lang=str(meta.get("lang") or ""),
+        )
 
     async def aclose(self) -> None:
         return None
